@@ -710,3 +710,155 @@ label {
 #jobAt {
   min-width: 205px;
 }
+
+/* Phone tab */
+#mobileScopeRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin: 4px 0 6px;
+}
+#mobileScopeRow label {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+#mobileRelayUrl,
+#mobilePairUrl {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 9px 12px;
+  background: var(--bg);
+  color: var(--ink);
+  font: 13px ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+#mobileRelayUrl:focus,
+#mobilePairUrl:focus {
+  outline: 2px solid var(--accent);
+}
+.mobileRelayRow {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.mobileRelayRow input {
+  flex: 1;
+  min-width: 0;
+}
+.mobileFine {
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.mobileOfferGrid {
+  display: flex;
+  gap: 18px;
+  align-items: flex-start;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+.mobileQr {
+  width: 196px;
+  height: 196px;
+  flex: none;
+  border-radius: 14px;
+  background: #fff;
+  padding: 8px;
+  display: grid;
+  place-items: center;
+}
+.mobileQr svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.mobileOfferInfo {
+  flex: 1;
+  min-width: 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mobileCode {
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  font-variant-numeric: tabular-nums;
+  padding: 6px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  display: inline-block;
+  align-self: flex-start;
+}
+.mobileSas {
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: 0.24em;
+  font-variant-numeric: tabular-nums;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  display: inline-block;
+  margin: 6px 0 10px;
+}
+#mobileApproval {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.mobileDeviceRow {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.mobileDeviceRow:last-child {
+  border-bottom: none;
+}
+.mobileDeviceRow b {
+  display: block;
+}
+.mobileDeviceRow small {
+  color: var(--muted);
+  display: block;
+  margin-top: 2px;
+}
+.mobileDeviceScopes {
+  display: inline-flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: 5px;
+}
+.mobileChip {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.mobileChip.on {
+  color: var(--good);
+  border-color: currentColor;
+}
+.mobileMeta {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 14px;
+  margin: 0;
+}
+.mobileMeta dt {
+  color: var(--muted);
+}
+.mobileMeta dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.mobileMono {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 12.5px;
+}

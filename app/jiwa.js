@@ -340,8 +340,11 @@ function start(adapter) {
             enableWake(wakeMode === "live");
         }, 900);
     }
-    if (!w.isDestroyed())
-      w.webContents.send("jiwa:event", { kind, text, ...state() });
+    const payload = { kind, text, ...state() };
+    if (!w.isDestroyed()) w.webContents.send("jiwa:event", payload);
+    try {
+      adapter.onEvent?.(payload);
+    } catch {}
     if (pulse.isDestroyed() || w.isDestroyed()) return;
     if (kind === "stop") {
       pulse.hide();
@@ -562,6 +565,14 @@ function start(adapter) {
     )
       return;
     if (op === "state") return state();
+    if (op === "mobile") {
+      try {
+        const error = await adapter.mobile?.(data, w);
+        return typeof error === "string" ? error : state();
+      } catch (error) {
+        return error?.message || "Could not update phone access.";
+      }
+    }
     if (op === "studio") {
       if (!w.isFocused()) return "Bring Jiwa to the front to manage tasks.";
       try {

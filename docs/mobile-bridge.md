@@ -1,8 +1,21 @@
 # Jiwa Mobile: bridge + phone companion
 
-Status: **proposed design** (not implemented yet). This document records the
-research, the connection-establishment design, the screens, and the exact
-wiring points in Jiwa.
+Status: **implemented (v1)**. The research and design record is kept below; the
+working code lives in `app/mobile/` (desktop bridge), `relay/` (blind relay and
+installable phone app) and `test/mobile-*.test.js`. Deployment of the relay is
+the only external prerequisite; see `relay/README.md`.
+
+## Run it
+
+1. Start a relay: `npm run relay` for local testing (`http://127.0.0.1:8787`),
+   or deploy `relay/` behind HTTPS (`relay/README.md`).
+2. Open **Jiwa → Phone**, save the relay URL, turn **Phone access** on, choose
+   Voice / Screen / Commands, and click **Show pairing code**.
+3. Scan the QR with the phone camera, or open the relay address on the phone
+   and enter the 6-digit code. Manual code pairing asks you to tap **Allow
+   phone** on the PC after comparing the confirmation code.
+4. Approvals stay on the PC. Stop / Esc / pointer takeover on the PC still win.
+   The PC must stay on, awake, online and running Jiwa.
 
 ## 1. What we are building
 

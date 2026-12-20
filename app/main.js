@@ -13,6 +13,7 @@ const {
   clipboard,
   ClipboardItem,
   nativeImage,
+  powerSaveBlocker,
   shell,
 } = require("electron");
 // The request must survive failed session detection. Exit before registering
@@ -212,7 +213,8 @@ let locale = "en";
 const tr = (text, values) =>
   translate(locale, text, values).replaceAll("Opensky", "Jiwa");
 const jiwa = require("./jiwa");
-let hub;
+const { MobileBridge } = require("./mobile/bridge");
+let hub, mobileBridge, mobileKeepAwakeId = null;
 let visibility;
 const provider = () =>
   config.provider || availableKey(config, providerEnv) || "chatgpt";
@@ -339,6 +341,7 @@ let config = {},
 let island, stopSpaceWatch;
 const ui = (name, data) => {
   island?.ui(name, data);
+  mobileBridge?.onUi(name, data);
   if (hub) {
     if (name === "busy" && !data) hub.notify("sync");
     if (name === "busy" && data) hub.notify("busy", "Processing request");
@@ -1292,6 +1295,7 @@ function stop(message = "") {
   voice = busy = false;
   awaitingMic = false;
   muted = 0;
+  mobileBridge?.voiceStopped();
   // The dashboard plays the closing chime and listens for Hey Jiwa again.
   if (listened) {
     hub?.notify("ended", "Voice session ended");
@@ -3319,10 +3323,14 @@ function connect(voiceSession = false) {
       hub?.notify("heard", words);
     },
     playAudio: (chunk) => {
-      if (voice && config.liveReplies !== false && !reviewing())
-        ui("voiceAudio", chunk);
+      if (!voice || config.liveReplies === false || reviewing()) return;
+      if (mobileBridge?.hasRemoteVoice()) mobileBridge.voiceOut(chunk);
+      else ui("voiceAudio", chunk);
     },
-    stopAudio: () => ui("silence"),
+    stopAudio: () => {
+      if (mobileBridge?.hasRemoteVoice()) mobileBridge.silence();
+      else ui("silence");
+    },
     liveFeedback: () => voice && config.liveReplies !== false && !reviewing(),
     acknowledge: () => {
       if (voice && config.liveReplies !== false) hub?.acknowledge();
@@ -3466,9 +3474,9 @@ ipcMain.on("hide", (event) => {
   stop();
   if (!bar.isDestroyed()) bar.hide();
 });
-// Only the bar's microphone speaks to the AI.
-ipcMain.on("audio", (event, bytes) => {
-  if (!bar || bar.isDestroyed() || event.sender !== bar.webContents) return;
+// One audio path for the bar's microphone and a paired phone. Remote audio is
+// never fed to the spoken approval recognizer: approvals stay on the PC.
+function feedVoiceAudio(bytes) {
   if (setup?.trial) return setup.audio(bytes);
   if (!voice) return;
   if (awaitingMic && bytes?.byteLength === (live?.rate || 24000) / 25) {
@@ -3489,11 +3497,17 @@ ipcMain.on("audio", (event, bytes) => {
     return;
   }
   // While a question is open, nothing said reaches the AI.
-  if (reviewing()) answer?.audio(bytes);
-  else {
-    live?.audio(bytes);
-    island?.level(bytes);
+  if (reviewing()) {
+    if (!mobileBridge?.hasRemoteVoice()) answer?.audio(bytes);
+    return;
   }
+  live?.audio(bytes);
+  island?.level(bytes);
+}
+// Only the bar's microphone speaks to the AI on the local path.
+ipcMain.on("audio", (event, bytes) => {
+  if (!bar || bar.isDestroyed() || event.sender !== bar.webContents) return;
+  feedVoiceAudio(bytes);
 });
 ipcMain.handle("voice", async (event, automatic = false) => {
   if (event.sender !== bar?.webContents) return;
@@ -3591,6 +3605,9 @@ async function startListening(requested, automatic) {
   }
   voice = true;
   muted = 0;
+  // A person at the PC always wins over a phone listening remotely.
+  if (mobileBridge?.hasRemoteVoice())
+    mobileBridge.clearVoiceOwner("Voice moved to the PC");
   // Started from the bar on a Mac with a notch: the island takes over now
   // the bar has handed the keyboard back.
   if (islandReady()) stepAside();
@@ -3601,6 +3618,256 @@ async function startListening(requested, automatic) {
   watchEscape();
   return { capture: !compositor, rate: client.rate || 24000 };
 }
+// Start a live voice session from a paired phone. Unlike the bar path there
+// is no local window to hand the keyboard back from; audio arrives through
+// feedVoiceAudio() from the encrypted bridge.
+async function startRemoteVoice() {
+  if (waylandOnly) throw Error("Remote voice isn't available in this mode.");
+  if (config.voice === false) throw Error("Voice is disabled in Jiwa settings.");
+  if (!configured()) throw Error("Connect an AI provider on the PC first.");
+  if (!hearsDirectly()) throw Error("Connect a direct voice model on the PC first.");
+  if (voice) throw Error("Voice is already active on the PC.");
+  if (busy || reviewing() || awaitingMic)
+    throw Error("The PC is busy. Try again when Jiwa is free.");
+  if (bar && !bar.isDestroyed() && bar.isFocused())
+    throw Error("Jiwa is in use on the PC. Try again when the bar is idle.");
+  dropChain();
+  request = "";
+  driver.beginInput?.();
+  tabReader?.prepare();
+  const token = epoch;
+  const client = connect(true);
+  if (!client.speech?.recognize) numbers.clear();
+  if (client.voiceReady) {
+    watchEscape();
+    busy = true;
+    ui("busy", true);
+    status(
+      tr("Connecting to {service}", { service: serviceName(provider()) }),
+    );
+    try {
+      await client.voiceReady();
+    } catch (error) {
+      if (token !== epoch) throw Error("Cancelled");
+      stop();
+      throw Error(error?.text || error?.message || "Voice couldn't start.");
+    }
+    if (token !== epoch) throw Error("Cancelled");
+    busy = false;
+  }
+  if (token !== epoch) throw Error("Cancelled");
+  voice = true;
+  muted = 0;
+  awaitingMic = false;
+  metrics.send("voice_started", provider());
+  ui("busy", false);
+  presence?.setToolTip(listeningTip());
+  watchEscape();
+  hub?.notify(
+    "voice",
+    client.sessionModel
+      ? "Listening with " + client.sessionModel
+      : "Listening session started",
+  );
+  return { rate: client.rate || 24000, chunkMs: 20 };
+}
+
+// A typed request from a paired phone runs like a local command without
+// showing or focusing the floating bar.
+function startRemoteCommand(text) {
+  if (waylandOnly) throw Error("Commands aren't available in this mode.");
+  if (busy || voice || reviewing() || awaitingMic)
+    throw Error("The PC is busy. Try again when Jiwa is free.");
+  const command = String(text || "").trim();
+  if (!command || command.length > 5000)
+    throw Error("Use a command up to 5,000 characters.");
+  void (async () => {
+    try {
+      if (busy || voice || reviewing() || awaitingMic)
+        throw Error("The PC is busy. Try again when Jiwa is free.");
+      if (hub && (await hub.web(command))) return;
+      await run(command);
+    } catch (error) {
+      console.error("Remote command failed", error?.name);
+      stop(error?.message || tr("Command failed. Try again."));
+    }
+  })();
+  return true;
+}
+
+// Screen frames for a paired phone reuse the bar's existing primary-display
+// capture and are downscaled so every frame fits the relay's size limit.
+async function captureRemoteFrame() {
+  if (waylandOnly || !bar || bar.isDestroyed())
+    throw Error("Screen viewing isn't available.");
+  const dataUrl = await media("frame");
+  if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:image/jpeg;base64,"))
+    throw Error("Screen capture isn't available.");
+  const image = nativeImage.createFromDataURL(dataUrl);
+  if (image.isEmpty()) throw Error("Screen capture isn't available.");
+  const original = image.getSize();
+  let width = Math.min(1280, original.width);
+  let quality = 70;
+  let jpeg = null;
+  let finalSize = original;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const resized = width < original.width ? image.resize({ width, quality: "good" }) : image;
+    jpeg = resized.toJPEG(quality);
+    if (jpeg.length <= 250000) {
+      finalSize = resized.getSize();
+      break;
+    }
+    if (quality > 45) quality -= 15;
+    else width = Math.max(320, Math.round(width * 0.75));
+  }
+  if (!jpeg || jpeg.length > 250000)
+    throw Error("Screen frame is too large to send.");
+  return { jpeg, width: finalSize.width, height: finalSize.height };
+}
+
+function mobileHostState() {
+  const kind = reviewing()
+    ? "reviewing"
+    : voice
+      ? muted
+        ? "muted"
+        : awaitingMic
+          ? "starting"
+          : "listening"
+      : busy
+        ? "working"
+        : "idle";
+  let headline = "Ready";
+  if (reviewing()) headline = "Waiting for approval on PC";
+  else if (voice)
+    headline = muted
+      ? "Microphone muted"
+      : awaitingMic
+        ? "Starting voice…"
+        : "Listening…";
+  else if (busy) headline = doingNow || "Working…";
+  return {
+    status: kind,
+    headline,
+    active: !!(busy || voice || reviewing()),
+    busy: !!busy,
+    reviewing: reviewing(),
+    voice: !!voice,
+    muted: !!muted,
+    directVoice:
+      !waylandOnly && configured() && hearsDirectly() && config.voice !== false,
+    voiceEnabled: config.voice !== false,
+    screenAvailable: !waylandOnly && !!bar && !bar.isDestroyed(),
+    planProgress: planProgress
+      ? {
+          index: planProgress.index,
+          total: planProgress.total,
+          title: planProgress.title || "",
+          running: !!planProgress.running,
+          stopped: !!planProgress.stopped,
+          completed: planProgress.completed,
+        }
+      : null,
+    sessionModel: voice && live?.sessionModel ? live.sessionModel : "",
+  };
+}
+
+function setMobileKeepAwake(on) {
+  if (on && !mobileKeepAwakeId) {
+    try {
+      mobileKeepAwakeId = powerSaveBlocker.start("prevent-app-suspension");
+    } catch {
+      mobileKeepAwakeId = null;
+    }
+  } else if (!on && mobileKeepAwakeId) {
+    try {
+      if (powerSaveBlocker.isStarted(mobileKeepAwakeId))
+        powerSaveBlocker.stop(mobileKeepAwakeId);
+    } catch {}
+    mobileKeepAwakeId = null;
+  }
+}
+
+function startMobileBridge() {
+  if (mobileBridge) return;
+  mobileBridge = new MobileBridge({
+    file: path.join(app.getPath("userData"), "mobile.json"),
+    storage: safeStorage,
+    hostName: require("node:os").hostname(),
+    WebSocket: require("ws"),
+    callbacks: {
+      getState: mobileHostState,
+      command: startRemoteCommand,
+      startVoice: startRemoteVoice,
+      feedAudio: feedVoiceAudio,
+      stop: () => stop(),
+      setMuted: (on) => setMuted(on),
+      captureFrame: captureRemoteFrame,
+      setKeepAwake: setMobileKeepAwake,
+      onChange: () => {
+        if (hub) hub.notify("sync");
+      },
+      onScreenViewers: (count) => {
+        if (count > 0) presence?.setToolTip(tr("Jiwa • Phone viewing screen"));
+        else presence?.setToolTip(voice ? listeningTip() : "Jiwa");
+      },
+    },
+  });
+  mobileBridge.start();
+}
+
+async function mobileAction(data, win) {
+  if (!mobileBridge) return "Phone access is not ready.";
+  if (!data || typeof data !== "object") return "Unknown phone action.";
+  const op = data.op;
+  const needsFocus = [
+    "enable",
+    "pairStart",
+    "pairAllow",
+    "pairCancel",
+    "revoke",
+    "relay",
+    "keepAwake",
+    "stopSession",
+  ].includes(op);
+  if (needsFocus && !win?.isFocused())
+    return "Bring Jiwa to the front to manage phone access.";
+  try {
+    switch (op) {
+      case "enable":
+        await mobileBridge.enable(data.on === true);
+        break;
+      case "pairStart":
+        mobileBridge.startPairing(Array.isArray(data.scopes) ? data.scopes : []);
+        break;
+      case "pairCancel":
+        mobileBridge.cancelOffer();
+        break;
+      case "pairAllow":
+        await mobileBridge.allowPairing(String(data.id || ""), data.allow === true);
+        break;
+      case "revoke":
+        await mobileBridge.revokeDevice(String(data.deviceId || ""));
+        break;
+      case "relay":
+        await mobileBridge.setRelayUrl(String(data.url || ""));
+        break;
+      case "keepAwake":
+        await mobileBridge.setKeepAwake(data.on === true);
+        break;
+      case "stopSession":
+        mobileBridge.stopRemoteSession();
+        break;
+      default:
+        return "Unknown phone action.";
+    }
+    hub?.notify("sync");
+    return undefined;
+  } catch (error) {
+    return error?.message || "Could not update phone access.";
+  }
+}
+
 // Prepare the local CLI during typing. No microphone, frames or prompt are sent.
 ipcMain.on("warm", (event) => {
   if (
@@ -4096,6 +4363,9 @@ function windowFor(file, options) {
   return win;
 }
 function cleanup() {
+  mobileBridge?.close();
+  mobileBridge = null;
+  setMobileKeepAwake(false);
   studio.close();
   stopSpaceWatch?.();
   dropChain();
@@ -4524,6 +4794,7 @@ else
             macBarShortcut: mac
               ? (hotkey.extra || shortcut) === "Control+Space"
               : undefined,
+            mobile: mobileBridge?.status() || null,
           }),
           panel: async (page) => {
             if (["key", "server"].includes(page)) {
@@ -4538,6 +4809,8 @@ else
           dropChain,
           queueFollowUp,
           directOpen,
+          onEvent: (event) => mobileBridge?.onHostEvent(event),
+          mobile: (data, win) => mobileAction(data, win),
           opened: (url, where) =>
             rememberAction("Opened " + new URL(url).hostname + " in " + where),
           dispatch: async (op, text) => {
@@ -4562,6 +4835,7 @@ else
             }
           },
         });
+        startMobileBridge();
         // Keep keyboard focus on the dashboard. A background login launch
         // waits until the user actually opens or restores it.
         const revealBar = () => {

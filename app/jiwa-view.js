@@ -10,6 +10,8 @@ const icons = {
   settings:
     "M3 7h4m4 0h10M3 17h10m4 0h4M7 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
   arrow: "M12 20V4M5 11l7-7 7 7",
+  phone:
+    "M6 3h4l2 5-2.5 1.5a12 12 0 0 0 5 5L16 12l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 4 5a2 2 0 0 1 2-2Z",
 };
 for (const i of all("[data-icon]"))
   i.innerHTML =
@@ -21,6 +23,19 @@ let current = {},
   toastTimer,
   lab = false,
   dictating = false;
+let mobileOfferExpiry = 0,
+  mobileOfferUrlShown = "",
+  mobilePendingId = null,
+  mobileDevicesKey = "";
+const mobileRelayLabels = {
+  off: "Off",
+  connecting: "Connecting…",
+  online: "Connected",
+  offline: "Reconnecting…",
+  auth_error: "The relay refused this PC",
+  not_configured: "Set a relay URL",
+  unavailable: "Unavailable",
+};
 const stopMicCheck = microphoneCheck(
   $("checkMic"),
   $("micLevel"),
@@ -107,6 +122,7 @@ $("upgrade").onclick = () => {
 $("daily").onchange = () => action("daily", $("daily").checked);
 function paint(d) {
   paintUpdate(d);
+  paintMobile(d);
   if (d.studio) paintTasks(d.studio);
   const plan = d.planProgress;
   $("taskPlan").hidden = !plan;
@@ -340,6 +356,175 @@ function paint(d) {
     if (d.kind === "error" || d.text.startsWith("Try open")) toast(d.text);
   }
 }
+function paintMobile(d) {
+  const m = d.mobile;
+  if (!m || !$("mobileEnabled")) return;
+  const available = !!m.available;
+  const enabled = !!m.enabled;
+  $("mobileEnabled").checked = enabled;
+  $("mobileEnabled").disabled = !available;
+  $("mobileEncryptionInfo").textContent = available
+    ? ""
+    : "Device encryption unavailable. Phone pairing can't be saved securely on this computer.";
+  const relayLabel = mobileRelayLabels[m.relay] || m.relay || "Off";
+  $("mobileRelayState").textContent =
+    relayLabel + (m.relayError ? " · " + m.relayError : "");
+  $("mobileRelayInfo").textContent = !enabled
+    ? available
+      ? "Phone access is off. Nothing connects to the relay while it is off."
+      : ""
+    : m.relay === "online"
+      ? "Connected to the relay. Phones can reach this PC while it stays on, awake and online."
+      : m.relayError || "Connecting to the relay…";
+  if (document.activeElement !== $("mobileRelayUrl"))
+    $("mobileRelayUrl").value = m.relayUrl || "";
+  $("mobileSaveRelay").disabled = !available;
+  $("mobileKeepAwake").checked = !!m.keepAwake;
+  $("mobileKeepAwake").disabled = !available || !enabled;
+  $("mobileFingerprint").textContent = m.fingerprint || "—";
+
+  const offer = m.offer || null;
+  const pending = offer?.pending || null;
+  const canPair =
+    available && enabled && m.relay === "online" && !offer;
+  $("mobilePairStart").hidden = !!offer;
+  $("mobilePairStart").disabled = !canPair;
+  $("mobileScopeVoice").disabled =
+    $("mobileScopeScreen").disabled =
+    $("mobileScopeCommands").disabled =
+      !!offer;
+  $("mobileOffer").hidden = !offer || !!pending;
+  $("mobileApproval").hidden = !pending;
+  if (offer) {
+    $("mobileCode").textContent = offer.code;
+    $("mobilePairUrl").value = offer.url;
+    mobileOfferExpiry = offer.expiresAt;
+    if (mobileOfferUrlShown !== offer.url) {
+      mobileOfferUrlShown = offer.url;
+      try {
+        const qr = qrcode(0, "M");
+        qr.addData(offer.url);
+        qr.make();
+        $("mobileQr").innerHTML = qr.createSvgTag({ cellSize: 5, margin: 8 });
+      } catch {
+        $("mobileQr").textContent = "QR unavailable — copy the link.";
+      }
+    }
+  } else {
+    mobileOfferExpiry = 0;
+    if (mobileOfferUrlShown) {
+      mobileOfferUrlShown = "";
+      $("mobileQr").replaceChildren();
+    }
+  }
+  if (pending) {
+    mobilePendingId = pending.id;
+    $("mobileApprovalName").textContent =
+      pending.name + " · " + pending.platform;
+    $("mobileSas").textContent = pending.sas;
+  } else {
+    mobilePendingId = null;
+    $("mobileApprovalName").textContent = "";
+    $("mobileSas").textContent = "000000";
+  }
+  let hint = "";
+  if (!available)
+    hint =
+      "Device encryption is unavailable on this computer, so phone pairing is disabled.";
+  else if (!enabled) hint = "Turn Phone access on first.";
+  else if (m.relay !== "online")
+    hint =
+      m.relay === "connecting"
+        ? "Connecting to the relay…"
+        : "The relay is not connected. Save a reachable relay URL first.";
+  else if (!offer)
+    hint =
+      "Pairing starts only from this window while Jiwa is in front. Each code works once for 2 minutes.";
+  else if (pending)
+    hint =
+      "Confirm the code matches the phone, then allow or deny. This request expires in 30 seconds.";
+  else
+    hint =
+      "Choose the permissions you want before showing the code. The code works once for 2 minutes.";
+  $("mobilePairHint").textContent = hint;
+
+  const key = JSON.stringify(
+    (m.devices || []).map((dev) => [
+      dev.id,
+      dev.name,
+      dev.connected,
+      dev.scopes,
+      dev.lastSeenAt,
+      dev.pairedAt,
+    ]),
+  );
+  if (key !== mobileDevicesKey) {
+    mobileDevicesKey = key;
+    const list = $("mobileDevices");
+    list.replaceChildren();
+    if (!m.devices?.length) {
+      const empty = document.createElement("p");
+      empty.className = "mobileFine";
+      empty.textContent = "No phones paired yet.";
+      list.append(empty);
+    }
+    for (const dev of m.devices || []) {
+      const row = document.createElement("div");
+      row.className = "mobileDeviceRow";
+      const main = document.createElement("div");
+      const title = document.createElement("b");
+      title.textContent = dev.name + (dev.connected ? " · Connected" : "");
+      const meta = document.createElement("small");
+      meta.textContent =
+        dev.platform +
+        " · " +
+        (dev.connected
+          ? "online now"
+          : dev.lastSeenAt
+            ? "last seen " + new Date(dev.lastSeenAt).toLocaleString()
+            : "not connected yet");
+      main.append(title, meta);
+      const chips = document.createElement("div");
+      chips.className = "mobileDeviceScopes";
+      for (const scope of ["voice", "screen", "commands"]) {
+        const chip = document.createElement("span");
+        chip.className =
+          "mobileChip" + (dev.scopes?.includes(scope) ? " on" : "");
+        chip.textContent = scope;
+        chips.append(chip);
+      }
+      main.append(chips);
+      row.append(main);
+      const revoke = document.createElement("button");
+      revoke.textContent = "Revoke";
+      revoke.onclick = async () => {
+        revoke.disabled = true;
+        if (!(await action("mobile", { op: "revoke", deviceId: dev.id })))
+          await action("state");
+      };
+      row.append(revoke);
+      list.append(row);
+    }
+  }
+  const session = m.session || { connected: 0, screenViewers: 0, remoteVoice: false };
+  let info = session.connected
+    ? session.connected +
+      " phone" +
+      (session.connected === 1 ? "" : "s") +
+      " connected."
+    : "No phone connected.";
+  if (session.remoteVoice) info += " Phone voice session active.";
+  if (session.screenViewers) info += " Phone viewing this screen.";
+  if (d.voice && !session.remoteVoice) info += " Voice active on this PC.";
+  else if (d.active && !session.remoteVoice) info += " A task is running.";
+  $("mobileSessionInfo").textContent = info;
+  const canStop =
+    session.remoteVoice ||
+    session.screenViewers > 0 ||
+    (session.connected > 0 && !!d.active);
+  $("mobileStopSession").hidden = !canStop;
+}
+
 async function action(op, data) {
   if (op !== "state") stopMicCheck();
   try {
@@ -637,4 +822,71 @@ function paintTasks(data) {
     }
   }
 }
+$("mobileEnabled").onchange = async () => {
+  if (!(await action("mobile", { op: "enable", on: $("mobileEnabled").checked })))
+    await action("state");
+};
+$("mobileSaveRelay").onclick = async () => {
+  if (await action("mobile", { op: "relay", url: $("mobileRelayUrl").value }))
+    toast("Relay URL saved.");
+  else await action("state");
+};
+$("mobileKeepAwake").onchange = async () => {
+  if (
+    !(await action("mobile", {
+      op: "keepAwake",
+      on: $("mobileKeepAwake").checked,
+    }))
+  )
+    await action("state");
+};
+$("mobilePairStart").onclick = () => {
+  const scopes = [];
+  if ($("mobileScopeVoice").checked) scopes.push("voice");
+  if ($("mobileScopeScreen").checked) scopes.push("screen");
+  if ($("mobileScopeCommands").checked) scopes.push("commands");
+  if (!scopes.length) return toast("Choose at least one phone permission.");
+  action("mobile", { op: "pairStart", scopes });
+};
+$("mobilePairCancel").onclick = () => action("mobile", { op: "pairCancel" });
+$("mobileCopyLink").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($("mobilePairUrl").value);
+    toast("Copied pairing link.");
+  } catch {
+    $("mobilePairUrl").select();
+    toast("Copy the pairing link from the box.");
+  }
+};
+$("mobileAllow").onclick = async () => {
+  if (!mobilePendingId) return;
+  if (
+    !(await action("mobile", {
+      op: "pairAllow",
+      id: mobilePendingId,
+      allow: true,
+    }))
+  )
+    await action("state");
+};
+$("mobileDeny").onclick = async () => {
+  if (!mobilePendingId) return;
+  await action("mobile", {
+    op: "pairAllow",
+    id: mobilePendingId,
+    allow: false,
+  });
+};
+$("mobileStopSession").onclick = () =>
+  action("mobile", { op: "stopSession" });
+setInterval(() => {
+  const el = $("mobileExpiry");
+  if (!el) return;
+  if (!mobileOfferExpiry) {
+    el.textContent = "0:00";
+    return;
+  }
+  const left = Math.max(0, Math.ceil((mobileOfferExpiry - Date.now()) / 1000));
+  el.textContent = Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0");
+}, 500);
 action("state");

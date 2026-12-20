@@ -25,6 +25,7 @@
         <button data-tab="home" class="selected">
           <i data-icon="home"></i>Home</button
         ><button data-tab="voice"><i data-icon="mic"></i>Voice</button
+        ><button data-tab="phone"><i data-icon="phone"></i>Phone</button
         ><button data-tab="models"><i data-icon="link"></i>Connections</button
         ><button data-tab="tasks">
           <i data-icon="tasks"></i>Tasks
@@ -233,6 +234,105 @@
           <button data-op="voice-settings">Language &amp; voice</button>
         </article>
       </section>
+      <section hidden id="phone">
+        <h1>Phone</h1>
+        <p>
+          Talk to Jiwa, view this screen and send requests from your phone.
+          Audio, screen frames and requests are end-to-end encrypted; the relay
+          only forwards them.
+        </p>
+        <article id="mobileAccessCard">
+          <h3>Phone access</h3>
+          <label
+            ><input type="checkbox" id="mobileEnabled" /> Allow paired phones
+            to reach this PC</label
+          >
+          <p id="mobileEncryptionInfo"></p>
+          <p id="mobileRelayInfo"></p>
+          <div class="mobileRelayRow">
+            <input
+              id="mobileRelayUrl"
+              placeholder="https://relay.example.com"
+              aria-label="Relay URL"
+              spellcheck="false"
+              autocomplete="off"
+            /><button id="mobileSaveRelay">Save relay</button>
+          </div>
+          <p class="mobileFine">
+            Use an https:// relay for access from anywhere, or
+            http://127.0.0.1:8787 with the local relay (npm run relay) for
+            testing. Your PC connects out to the relay, so no router port
+            forwarding is needed.
+          </p>
+          <label
+            ><input type="checkbox" id="mobileKeepAwake" /> Keep this computer
+            awake while phone access is on</label
+          >
+          <p class="mobileFine">
+            Prevents app suspension while a phone is paired. Closing the lid or
+            turning off the PC still disconnects the phone.
+          </p>
+        </article>
+        <article id="mobilePairCard">
+          <h3>Pair a phone</h3>
+          <div id="mobileScopeRow">
+            <label><input type="checkbox" id="mobileScopeVoice" checked /> Voice</label>
+            <label><input type="checkbox" id="mobileScopeScreen" checked /> Screen</label>
+            <label><input type="checkbox" id="mobileScopeCommands" /> Commands</label>
+          </div>
+          <button class="primary" id="mobilePairStart">Show pairing code</button>
+          <div id="mobileOffer" hidden>
+            <div class="mobileOfferGrid">
+              <div id="mobileQr" class="mobileQr" aria-label="Pairing QR code"></div>
+              <div class="mobileOfferInfo">
+                <p><b>Scan with your phone camera</b>, or open the pairing link.</p>
+                <div class="mobileCode" id="mobileCode">000000</div>
+                <p class="mobileFine">
+                  Or open the relay address on your phone and enter this
+                  6-digit code. It works once and expires in
+                  <span id="mobileExpiry">2:00</span>.
+                </p>
+                <input id="mobilePairUrl" readonly aria-label="Pairing link" />
+                <div class="workRow">
+                  <button id="mobileCopyLink">Copy link</button>
+                  <button id="mobilePairCancel">Cancel</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div id="mobileApproval" hidden>
+            <h3>Allow this phone?</h3>
+            <p>
+              <b id="mobileApprovalName"></b> entered the pairing code.
+              Compare the confirmation code on both screens before allowing.
+            </p>
+            <div class="mobileSas" id="mobileSas">000000</div>
+            <div class="workRow">
+              <button id="mobileAllow" class="primary">Allow phone</button>
+              <button id="mobileDeny">Deny</button>
+            </div>
+          </div>
+          <p class="mobileFine" id="mobilePairHint"></p>
+        </article>
+        <article id="mobileDevicesCard">
+          <h3>Paired phones</h3>
+          <div id="mobileDevices"></div>
+        </article>
+        <article id="mobileSessionCard">
+          <h3>Remote session</h3>
+          <p id="mobileSessionInfo">No phone connected.</p>
+          <button id="mobileStopSession" hidden>Stop remote session</button>
+        </article>
+        <article id="mobileIdentityCard">
+          <h3>This computer</h3>
+          <dl class="mobileMeta">
+            <dt>Computer key</dt>
+            <dd id="mobileFingerprint" class="mobileMono">—</dd>
+            <dt>Relay status</dt>
+            <dd id="mobileRelayState">Off</dd>
+          </dl>
+        </article>
+      </section>
       <section hidden id="models">
         <h1>Connections</h1>
         <article id="desktopCard">
@@ -427,6 +527,7 @@
       <button class="primary" id="allow">Enable microphone</button>
     </dialog>
     <div id="toast" hidden role="status"></div>
+    <script src="mobile/qr.js"></script>
     <script src="mic-check.js"></script>
     <script src="jiwa-view.js"></script>
   </body>

@@ -15,6 +15,7 @@
     "pack": "electron-builder --dir --config.appId=app.jiwa.desktop.dev --publish never",
     "dist": "electron-builder --publish never",
     "servers": "node scripts/whisper.js && node scripts/llama.js",
+    "relay": "node relay/server.js",
     "whisper": "node scripts/whisper.js",
     "test:whisper": "node scripts/check-whisper.js",
     "test:llama": "node scripts/check-llama.js",

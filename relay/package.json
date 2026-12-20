@@ -1,0 +1,16 @@
+{
+  "name": "jiwa-relay",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Blind relay and static phone app host for Jiwa Mobile",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "dependencies": {
+    "ws": "^8.23.2"
+  }
+}
