@@ -1,13 +1,13 @@
 {
-  "name": "Jiwa Mobile",
+  "name": "Jiwa Agent",
   "short_name": "Jiwa",
-  "description": "Talk to Jiwa on your PC, view its screen and send requests from your phone.",
+  "description": "Talk to Jiwa on your PC, see its screen and send instructions from your phone.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait-primary",
-  "background_color": "#071127",
-  "theme_color": "#071127",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
   "categories": ["productivity", "utilities"],
   "icons": [
     {

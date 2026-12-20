@@ -1665,7 +1665,11 @@ async function performDesktop(task) {
       current();
       const step = steps[index];
       const title = heading(step);
-      showPlan({ ...timeline.mark(index, "running"), title });
+      showPlan({
+        ...timeline.mark(index, "running"),
+        title,
+        stepTitles: steps.map((item) => heading(item)),
+      });
       status(title);
       let result;
       try {
@@ -1705,6 +1709,7 @@ async function performDesktop(task) {
     showPlan({
       ...timeline.mark(total - 1, "verified"),
       title: "All steps complete",
+      stepTitles: steps.map((item) => heading(item)),
       completed: total,
     });
     return "Completed " + total + " steps.";
@@ -1716,6 +1721,7 @@ async function performDesktop(task) {
         guard.unverified || guard.unverifiedClick ? "unknown" : "blocked",
       ),
       title: heading(steps[index]),
+      stepTitles: steps.map((item) => heading(item)),
       completed: index,
       stopped: true,
     });
@@ -3766,6 +3772,12 @@ function mobileHostState() {
           running: !!planProgress.running,
           stopped: !!planProgress.stopped,
           completed: planProgress.completed,
+          states: Array.isArray(planProgress.states)
+            ? planProgress.states.slice(0, 12)
+            : [],
+          stepTitles: Array.isArray(planProgress.stepTitles)
+            ? planProgress.stepTitles.slice(0, 12)
+            : [],
         }
       : null,
     sessionModel: voice && live?.sessionModel ? live.sessionModel : "",

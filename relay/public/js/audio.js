@@ -6,14 +6,16 @@ export class VoiceAudio {
     this.sources = new Set();
     this.nextTime = 0;
     this.rate = 24000;
+    this.onPlaybackLevel = null;
   }
 
   get active() {
     return !!this.capture;
   }
 
-  async start({ rate = 24000, onPacket, onLevel }) {
+  async start({ rate = 24000, onPacket, onLevel, onPlaybackLevel }) {
     this.stop();
+    this.onPlaybackLevel = typeof onPlaybackLevel === "function" ? onPlaybackLevel : null;
     if (!navigator.mediaDevices?.getUserMedia)
       throw Error("Microphone isn't available in this browser.");
     this.rate = rate > 0 ? rate : 24000;
@@ -104,8 +106,13 @@ export class VoiceAudio {
     const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
     const buffer = this.playCtx.createBuffer(1, samples, 24000);
     const channel = buffer.getChannelData(0);
-    for (let i = 0; i < samples; i++)
-      channel[i] = view.getInt16(i * 2, true) / 32768;
+    let energy = 0;
+    for (let i = 0; i < samples; i++) {
+      const sample = view.getInt16(i * 2, true) / 32768;
+      channel[i] = sample;
+      energy += sample * sample;
+    }
+    this.onPlaybackLevel?.(Math.min(1, Math.sqrt(energy / samples) * 3.2));
     const now = this.playCtx.currentTime;
     if (this.nextTime > now + 20) this.flush();
     const source = this.playCtx.createBufferSource();
@@ -132,10 +139,12 @@ export class VoiceAudio {
     }
     this.sources.clear();
     this.nextTime = 0;
+    this.onPlaybackLevel?.(0);
   }
 
   stop() {
     this.flush();
+    this.onPlaybackLevel = null;
     const capture = this.capture;
     this.capture = null;
     if (capture) {

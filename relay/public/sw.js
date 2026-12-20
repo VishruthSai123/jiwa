@@ -1,7 +1,7 @@
 // Minimal offline shell. Network first so updates arrive immediately; the
 // cache is only used when the phone is offline. API and WebSocket traffic are
 // never cached, and no pairing secret or message is ever stored here.
-const CACHE = "jiwa-mobile-v1.0.0";
+const CACHE = "jiwa-mobile-v2.0.0";
 const SHELL = [
   "/",
   "/index.html",
@@ -14,6 +14,7 @@ const SHELL = [
   "/js/pairing.js",
   "/js/connection.js",
   "/js/audio.js",
+  "/js/visi.js",
   "/audio-worklet.js",
   "/icons/icon-192.png",
   "/icons/icon-512.png",

@@ -53,7 +53,7 @@ test("relay serves the phone app with strict headers and safe lookup", async () 
     assert.match(page.headers.get("content-security-policy"), /default-src 'self'/);
     assert.match(page.headers.get("content-security-policy"), /frame-ancestors 'none'/);
     assert.equal(page.headers.get("access-control-allow-origin"), null);
-    assert.match(await page.text(), /Jiwa Mobile/);
+    assert.match(await page.text(), /Jiwa Agent/);
 
     const script = await fetch(relay.url + "/js/crypto.js");
     assert.equal(script.status, 200);

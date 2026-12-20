@@ -549,41 +549,56 @@ its existing `media` handler while hidden (window has
 platform build, add a small dedicated hidden capture window using the same
 `getDisplayMedia` handler; do not widen the handler's frame check.
 
-## 8. Phone app (PWA): screens and tabs
+## 8. Phone app (PWA): one calm area + Visi agent
 
-Onboarding / pairing:
+The phone app (v2) follows the light-first `Supr Agent` reference and reduces
+the old five tabs to one main area plus separate Settings and pairing screens.
+It is built on the vendored MIT `visi` core (`relay/public/js/visi.js`, commit
+`a33c738`) rendered on a WebGL canvas with an accessible CSS fallback.
 
-- `#/pair` — opened by QR fragment or relay root: host card (PC name, scopes,
-  fingerprint), Connect / Cancel; manual entry (6-digit code), progress,
-  "Waiting for Allow on your PC" with SAS for manual pairing; success -> Home;
-  expired/invalid -> clear retry copy.
+**Main area (single scroll, no bottom tabs):**
 
-Main shell (bottom tabs, safe-area aware, Jiwa dark/light palette):
+- Top bar: `Jiwa Agent` wordmark, status pill (Connected / Connecting / PC
+  offline / Pair again; tap to retry), and a separate gear button that opens
+  Settings. Inside a call the status pill is hidden and the gear stays.
+- Idle: `Remote session` heading + `<PC> ? Connected from your phone`
+  subtitle, black `Windows Preview` card with LIVE pill and tappable
+  fullscreen preview (mock workspace placeholder while waiting, real frame
+  once streaming), optional `Work in progress` card with step counter and
+  Done / Working / Next checklist, the live Visi agent, and the `Voice call`
+  row with `Start call`. When a plan/busy task is active the work card takes
+  the middle and the Visi stage steps aside to keep everything above the
+  composer. A reply or error appears as a soft bubble above the idle Visi.
+- Call: heading/plan hide; the preview collapses to a black `Windows Preview`
+  card with a centered Show/Hide pill (paused while collapsed to save
+  bandwidth); a large Visi character listens, thinks, speaks and works with a
+  centered live speech/transcript line; timer, Mute and End call controls sit
+  above the fixed composer. Calls survive app switching/screen dim; screen
+  streaming pauses while hidden and resumes on return.
+- Fixed bottom composer: round `+` quick-actions button, `Send instructions?`
+  input and black send button. Quick actions open a bottom sheet with Activity
+  (all recent events), Show/Hide preview, mute/end call, Stop everything and
+  Settings. Typed instructions are rejected while a call is active.
+- Visi mapping: activity follows connection/voice/task state (idle, listening,
+  thinking, speaking driven by playback level, working -> ball); feelings are
+  driven by connection, voice lifecycle, review, done and error events. A
+  blue-tinted palette overrides all eleven feelings so the character stays
+  close to the reference blue while still expressing moods.
+- Settings (separate page, gear icon / back button): host card with
+  fingerprint, relay, pair date, scope chips and Reconnect, Appearance
+  segmented control (Light / Dark / Auto, persisted in localStorage, dark
+  palette via CSS variables), Forget this PC (two-tap, revokes self when
+  online) and Pair another PC. Tokens and keys never render.
 
-1. **Home** — connection pill (Connected / Reconnecting / PC offline), PC name,
-   big Talk button, text command composer (Commands scope only), current state
-   headline, active plan step, latest reply preview, quick links to Voice and
-   Screen, Stop when active.
-2. **Voice** — call screen: waveform, timer, state (Listening / Speaking /
-   Working / Waiting for approval on PC / PC busy), live transcript, turn list,
-   Mute, End call. Idle: Start call. If PC voice is active locally: read-only
-   status "Voice active on PC" with transcript, no mic button. A compact call
-   bar stays visible when switching to Screen while in a call.
-3. **Screen** — live PC display frame, LIVE badge, fps/last-frame age,
-   Pause/Resume, fullscreen. Stream starts on opening the tab (scope checked)
-   and sends `screen.unsubscribe` on tab change, `visibilitychange` hidden or
-   pagehide. States: no scope, capture denied, PC offline, paused.
-4. **Activity** — activity timeline from host (timestamp, kind, text), pending
-   review notice; read-only.
-5. **Settings** — paired PC card (name, fingerprint, scopes), relay host,
-   connection state/last error, Unpair this phone (revokes self on host when
-   online, always clears local keys + IndexedDB), install hint for Add to Home
-   Screen, app version and protocol version.
+**Onboarding:** welcome (Visi + steps + 6-digit code + saved computers), QR
+confirm card (host, fingerprint, scopes), and pairing progress/SAS cards use
+the same light/dark theme tokens.
 
-Global rules: voice requires an explicit tap; leaving the app (hidden
-background) ends voice and screen capture; screen stops when not on its tab;
-tokens/keys never render in the UI; all user-facing failures are specific and
-actionable (expired code, revoked access, PC offline, PC busy, wrong version).
+**Layering / beneath mechanism:** sticky top bar (30) < fixed composer dock
+(40, gradient fade over scroll content) < quick-action/activity bottom sheet
+backdrop (60) and sheet (70) < toast (80). Main content reserves bottom padding
+so the composer never covers a control. All transitions respect
+`prefers-reduced-motion`.
 
 ## 9. Failure cases and invariants
 
