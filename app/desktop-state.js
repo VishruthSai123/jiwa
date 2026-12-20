@@ -94,6 +94,7 @@ function windowsBackend(self) {
   const koffi = require("koffi");
   const user = koffi.load("user32.dll");
   const dwm = koffi.load("dwmapi.dll");
+  const kernel = koffi.load("kernel32.dll");
   const foreground = user.func("void *GetForegroundWindow()");
   const top = user.func("void *GetTopWindow(void *)");
   const next = user.func("void *GetWindow(void *, uint32_t)");
@@ -104,6 +105,12 @@ function windowsBackend(self) {
   const show = user.func("int ShowWindowAsync(void *, int)");
   const raise = user.func("int SetForegroundWindow(void *)");
   const switchTo = user.func("void SwitchToThisWindow(void *, int)");
+  const attach = user.func("int AttachThreadInput(uint32_t, uint32_t, int)");
+  const bring = user.func("int BringWindowToTop(void *)");
+  const threadOf = user.func(
+    "uint32_t GetWindowThreadProcessId(void *, _Out_ uint32_t *)",
+  );
+  const currentThread = kernel.func("uint32_t GetCurrentThreadId()");
   const cloaked = dwm.func(
     "int DwmGetWindowAttribute(void *, uint32_t, _Out_ uint32_t *, uint32_t)",
   );
@@ -183,7 +190,23 @@ function windowsBackend(self) {
     }
     if (!current || identify(h)?.id?.toLowerCase() !== win.app) return false;
     if (current !== previous && current !== win.id) return false;
-    if (current !== win.id && !raise(h)) switchTo(h, 1);
+    if (current !== win.id && !raise(h)) {
+      // Windows refuses SetForegroundWindow from a process that isn't in
+      // front. Share the foreground thread's input state while raising the
+      // window, then let go before waiting for Windows to finish the switch.
+      const pid = [0];
+      const frontThread = threadOf(foreground(), pid);
+      const mine = currentThread();
+      const attached =
+        frontThread && frontThread !== mine && attach(mine, frontThread, 1);
+      try {
+        bring(h);
+        raise(h);
+      } finally {
+        if (attached) attach(mine, frontThread, 0);
+      }
+      if (!attached) switchTo(h, 1);
+    }
     for (let i = 0; i < 12; i++) {
       await wait(60);
       const front = activeKey();

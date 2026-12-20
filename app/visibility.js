@@ -41,6 +41,25 @@ class Visibility {
   }
 }
 
+// Above other windows. Windows puts the usual level right behind the taskbar,
+// which a full-screen window pushes down, and Jiwa would go down with it.
+function onTop(win, platform = process.platform) {
+  win.setAlwaysOnTop(true, platform === "win32" ? "pop-up-menu" : "floating");
+}
+
+// Give the keyboard back to the window people came from. Windows can leave the
+// bar focused after both steps, and Jiwa would take that for a takeover.
+function letGo(win, target, focus, platform = process.platform) {
+  win.blur();
+  if (target) focus?.(target);
+  if (platform !== "win32" || !win.isVisible() || !win.isFocused())
+    return false;
+  win.hide();
+  win.showInactive();
+  if (target) focus?.(target);
+  return true;
+}
+
 function watchActiveWindow(win, onActive, intervalMs = 200) {
   const timer = setInterval(() => {
     if (win.isDestroyed()) {
@@ -53,4 +72,4 @@ function watchActiveWindow(win, onActive, intervalMs = 200) {
   return () => clearInterval(timer);
 }
 
-module.exports = { Visibility, watchActiveWindow };
+module.exports = { Visibility, letGo, onTop, watchActiveWindow };

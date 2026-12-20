@@ -159,6 +159,7 @@ function loadBar(options = {}) {
     buttons: () => get("sheet").children.at(-1).children,
     ui: (name, data) => emit(name, data),
     submit: () => get("command").onsubmit({ preventDefault() {} }),
+    keydown: (event) => sandbox.document.onkeydown?.(event),
   };
 }
 
@@ -403,6 +404,45 @@ test("only the current voice startup error reaches the bar after reset", async (
     assert.equal(get("sheet").dataset.kind === "notice", shown, next);
     await ui("reset");
   }
+});
+
+test("typing or opening the bar after a pause starts a new request", async () => {
+  const { get, sent, ui, submit, keydown } = loadBar();
+  await submit();
+  await ui("end", { kind: "paused", text: "Paused. You took over." });
+  assert.equal(get("carry").hidden, false);
+  assert.equal(get("prompt").hidden, true);
+  let prevented = 0;
+  const event = (key, extra = {}) => ({
+    key,
+    target: {},
+    preventDefault: () => prevented++,
+    ...extra,
+  });
+  // Shortcuts and modified keys do not start a typed request.
+  keydown(event("a", { ctrlKey: true }));
+  keydown(event("a", { metaKey: true }));
+  keydown(event("Enter"));
+  assert.equal(prevented, 0);
+  assert.equal(get("prompt").hidden, true);
+  // A printable key turns the pause into a typed request and stops the voice.
+  keydown(event("o"));
+  assert.equal(prevented, 1);
+  assert.equal(get("carry").hidden, true);
+  assert.equal(get("prompt").hidden, false);
+  assert.equal(get("prompt").value, "o");
+  assert.deepEqual(sent, [["stop"]]);
+
+  // Opening the bar again, or Stop resetting it, clears a pause.
+  const fresh = loadBar();
+  await fresh.ui("end", { kind: "paused", text: "Paused. You took over." });
+  await fresh.ui("focus");
+  assert.equal(fresh.get("carry").hidden, true);
+  assert.equal(fresh.get("prompt").hidden, false);
+  await fresh.ui("end", { kind: "paused", text: "Paused. You took over." });
+  await fresh.ui("reset");
+  assert.equal(fresh.get("carry").hidden, true);
+  assert.equal(fresh.get("prompt").hidden, false);
 });
 
 test("a second press while voice connects opens no extra microphone", async () => {

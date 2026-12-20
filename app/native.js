@@ -2,6 +2,8 @@
 const ffi = require("koffi");
 const {
   filterIdleKeyState,
+  windowsKeys,
+  windowsKeyboard,
   windowsTyping,
   waitForApprovalRelease,
   waitForEnterRelease,
@@ -131,6 +133,7 @@ function windows() {
   );
   const send = lib.func("uint32_t SendInput(uint32_t, const void *, int)");
   const active = lib.func("void *GetForegroundWindow()");
+  const classOf = lib.func("int GetClassNameW(void *, void *, int)");
   const windowAt = lib.func("void *WindowFromPoint(int64_t)");
   const ancestor = lib.func("void *GetAncestor(void *, uint32_t)");
   const getRect = lib.func("int GetWindowRect(void *, void *)");
@@ -198,8 +201,9 @@ function windows() {
   const tick = ffi.load("kernel32.dll").func("uint32_t GetTickCount()");
   const info = Buffer.alloc(8);
   info.writeUInt32LE(info.length);
+  const keyboard = windowsKeyboard(lib.func("int16_t GetAsyncKeyState(int)"));
   const held = filterIdleKeyState(
-    lib.func("int16_t GetAsyncKeyState(int)"),
+    keyboard,
     () => (lastInput(info) ? (tick() - info.readUInt32LE(4)) >>> 0 : 0),
     () => (lastInput(info) ? info.readUInt32LE(4) : null),
   );
@@ -218,6 +222,14 @@ function windows() {
   }
   return {
     active,
+    // The taskbar has the keyboard for a moment while it moves between apps.
+    passing(window) {
+      const name = Buffer.alloc(64);
+      const length = classOf(window, name, 32);
+      return /^Shell_(?:Secondary)?TrayWnd$/.test(
+        name.toString("utf16le", 0, length * 2),
+      );
+    },
     pointerWindow,
     pointerPosition,
     activeHeight,
@@ -226,9 +238,11 @@ function windows() {
     isWindow: lib.func("int IsWindow(void *)"),
     focus,
     typing: () => windowsTyping(held),
+    beginInput: keyboard.begin,
     pressing: () => [1, 2, 4, 5, 6].some((button) => held(button) < 0),
     spaceKey: windowsSpaceKey(held),
     enterHeld: () => held(13) < 0,
+    heldKeys: () => [...windowsKeys(held)],
     waitForApprovalRelease: (options) => waitForApprovalRelease(held, options),
     waitForEnterRelease: (options) => waitForEnterRelease(held, options),
     move: (p) =>

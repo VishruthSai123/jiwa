@@ -376,7 +376,7 @@ function reset() {
   stream?.getTracks().forEach((t) => t.stop());
   stream = null;
   voice = audioReady = busy = muted = false;
-  if (!["idle", "done", "paused"].includes(mode)) show("idle");
+  if (!["idle", "done"].includes(mode)) show("idle");
   refresh();
 }
 async function startVoice(automatic) {
@@ -489,7 +489,31 @@ async function beginVoice(automatic = false) {
 }
 $("stop").onclick = () => sky.send("stop");
 $("carry").onclick = () => sky.send("next", "carry");
+// Typing while paused starts a new typed request instead of being ignored.
+function typeInstead(e) {
+  if (mode !== "paused") return false;
+  if (
+    e.ctrlKey ||
+    e.metaKey ||
+    e.altKey ||
+    e.isComposing ||
+    [...e.key].length !== 1
+  )
+    return false;
+  if (e.key === " " && e.target?.closest?.("button")) return false;
+  e.preventDefault();
+  const wasVoice = voice;
+  show("idle");
+  // After a pause the microphone can still be on.
+  if (wasVoice) reset();
+  sky.send("stop");
+  input.value += e.key;
+  refresh();
+  input.focus();
+  return true;
+}
 document.onkeydown = (e) => {
+  if (typeInstead(e)) return;
   if (e.isComposing || e.key !== "Escape") return;
   if (!$("settings").hidden) settingsBack();
   else if (!$("sheet").hidden) {
@@ -606,6 +630,8 @@ sky.on("ui", async (name, data) => {
       openSettings(data);
       break;
     case "focus":
+      // Opening the bar again starts something new, even after a pause.
+      if (mode === "paused") show("idle");
       if ($("settings").hidden) input.focus();
       break;
     case "draft":

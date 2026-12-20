@@ -1619,6 +1619,41 @@ test("a failed or uncertain click stops dependent parallel calls", async (t) => 
     assert.equal(called, 1);
   }
 });
+test("an unconfirmed action ends the turn instead of looping on retries", async (t) => {
+  let blocked = false,
+    called = 0;
+  const { bot, answers, errors } = setup(t, "gemini", {
+    blocked: () => blocked,
+    act: async () => {
+      called++;
+      blocked = true;
+      return "No visible change near the click. Inspect the new image for effects elsewhere. Do not repeat the click or assume it worked.";
+    },
+  });
+  const ws = await start(bot);
+  bot.streaming = true;
+  bot.screen.previous = blue;
+  await bot.receive({ spoken: true, transcript: "press the button" });
+  await bot.receive({
+    calls: [desktopCall("one", { action: "click", x: 100, y: 200 })],
+  });
+  assert.equal(called, 1);
+  assert.equal(bot.turn, null);
+  assert.equal(errors.length, 0);
+  assert.match(answers.at(-1), /couldn.t confirm/i);
+  // The tool result is still answered so the live session stays healthy.
+  assert(
+    ws.sent.some(
+      (m) =>
+        JSON.stringify(m).includes("toolResponse") ||
+        JSON.stringify(m).includes("tool_response"),
+    ),
+  );
+  // A fresh spoken request begins a new turn after the note.
+  await bot.receive({ spoken: true, transcript: "what time is it" });
+  assert.ok(bot.turn);
+});
+
 test("Gemini respects a negated launch and uses the final explicitly corrected app", async (t) => {
   for (const text of [
     "Do not open 4 browsers",

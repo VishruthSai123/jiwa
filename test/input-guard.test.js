@@ -7,7 +7,9 @@ const {
   watchMovement,
   watchSettling,
   alignWindowsPointer,
+  foreground,
   windowsTyping,
+  windowsKeyboard,
   filterIdleKeyState,
   typeWindowsText,
   waitForApprovalRelease,
@@ -360,6 +362,76 @@ test("Windows retries transient stick drift once and requires an exact final cur
   }
 });
 
+test("Windows aligns on scaled displays in physical pixels, not an exact logical round-trip", () => {
+  // 125% scaling: logical 171 maps to physical 214, which reads back as 171.2.
+  const target = point(171, 171);
+  const physicalTarget = point(214, 214);
+  const screen = {
+    dipToScreenPoint: ({ x, y }) =>
+      point(Math.round(x * 1.25), Math.round(y * 1.25)),
+    screenToDipPoint: ({ x, y }) => point(x / 1.25, y / 1.25),
+    getCursorScreenPoint: () => point(171.2, 171.2),
+  };
+  let cursor = point(100, 100);
+  const position = () =>
+    point(Math.round(cursor.x * 1.25), Math.round(cursor.y * 1.25));
+  // The pointer already sits on the right physical pixel after our own move,
+  // even though the logical readback has a fractional part.
+  let moves = [];
+  const move = (p) => {
+    moves.push(p);
+    cursor = screen.screenToDipPoint(p);
+  };
+  cursor = screen.screenToDipPoint(physicalTarget);
+  assert.doesNotThrow(() =>
+    alignWindowsPointer(
+      target,
+      point(171.2, 171.2),
+      screen,
+      move,
+      "standard",
+      position,
+    ),
+  );
+  assert.deepEqual(moves, []);
+  // A pointer elsewhere is moved to the physical target and accepted.
+  cursor = point(100, 100);
+  assert.doesNotThrow(() =>
+    alignWindowsPointer(target, point(100, 100), screen, move, "standard", position),
+  );
+  assert.deepEqual(moves, [physicalTarget]);
+  // If the pointer cannot stay on the physical target, it still fails closed.
+  cursor = point(200, 200);
+  assert.throws(
+    () =>
+      alignWindowsPointer(target, point(200, 200), screen, () => {}, "standard", position),
+    /off target/,
+  );
+  // At 200% a point one physical pixel away reads back as the same integer
+  // logical point; the physical check still realigns it.
+  const screen2 = {
+    dipToScreenPoint: ({ x, y }) => point(x * 2, y * 2),
+    screenToDipPoint: ({ x, y }) => point(x / 2, y / 2),
+    getCursorScreenPoint: () => point(10, 10),
+  };
+  let at = point(21, 21);
+  const moved2 = [];
+  assert.doesNotThrow(() =>
+    alignWindowsPointer(
+      point(10, 10),
+      point(10, 10),
+      screen2,
+      (p) => {
+        moved2.push(p);
+        at = p;
+      },
+      "standard",
+      () => at,
+    ),
+  );
+  assert.deepEqual(moved2, [point(20, 20)]);
+});
+
 test("a work-area-only display change does not stop a request", () => {
   // macOS changes the work area when a window is minimized into the Dock.
   assert.equal(displayMoved(["workArea"]), false);
@@ -369,4 +441,167 @@ test("a work-area-only display change does not stop a request", () => {
   // display-removed and display-added report no metrics.
   assert.equal(displayMoved(undefined), true);
   assert.equal(displayMoved([]), true);
+});
+
+test("latched Windows IME or media keys are not typing until pressed again", () => {
+  const state = { 0x15: -32768, 0xb3: -32768, 65: -32768 };
+  const held = windowsKeyboard((k) => state[k] || 0);
+  held.begin();
+  assert.equal(held(0x15), 0);
+  assert.equal(windowsTyping(held), true);
+  delete state[65];
+  assert.equal(windowsTyping(held), false);
+  // A fresh press reports the low bit and counts at once.
+  state[0x15] = -32767;
+  assert.equal(held(0x15), -32767);
+  assert.equal(windowsTyping(held), true);
+  state[0x15] = 0;
+  assert.equal(windowsTyping(held), false);
+  // A fresh begin latches whatever is down at that moment.
+  state[0xb3] = -32768;
+  held.begin();
+  assert.equal(held(0xb3), 0);
+  state[0xb3] = -32767;
+  assert.equal(held(0xb3), -32767);
+});
+
+test("a foreground handover skips an empty moment and the taskbar, then settles", async () => {
+  const target = 1n,
+    taskbar = 9n;
+  const sequence = [null, taskbar, taskbar, target];
+  const passing = (w) => w === taskbar;
+  let index = 0,
+    checks = 0,
+    waits = 0;
+  const now = await foreground(
+    () => sequence[Math.min(index, sequence.length - 1)],
+    () => {
+      checks++;
+    },
+    async () => {
+      waits++;
+      index++;
+    },
+    { expected: target, passing },
+  );
+  assert.equal(now, target);
+  assert.equal(waits, 3);
+  assert.equal(checks, 3);
+
+  // Without an expected window, the first real window that stays is the one.
+  index = 0;
+  const other = 2n;
+  let polls = 0;
+  const stays = await foreground(
+    () => {
+      polls++;
+      return polls > 3 ? other : null;
+    },
+    () => {},
+    async () => {},
+    { passing },
+  );
+  assert.equal(stays, other);
+
+  // A different real window is not skipped: the caller must see it and stop.
+  const unexpected = await foreground(
+    () => other,
+    () => {},
+    async () => {},
+    { expected: target, passing },
+  );
+  assert.equal(unexpected, other);
+});
+
+test("takeover checks keep running while the keyboard moves between windows", async () => {
+  const target = 1n;
+  await assert.rejects(
+    foreground(
+      () => null,
+      async () => {
+        throw Error("You took control");
+      },
+      async () => {},
+      { expected: target, passing: () => false },
+    ),
+    /You took control/,
+  );
+});
+
+test("Windows waits for every key still held when Enter was pressed", async () => {
+  const typingKeys = (samples, keys) => {
+    let index = 0,
+      elapsed = 0;
+    const held = (key) =>
+      samples[Math.min(index, samples.length - 1)].includes(key) ? -32768 : 0;
+    return {
+      elapsed: () => elapsed,
+      run: () =>
+        waitForEnterRelease(held, {
+          keys,
+          signal: new AbortController().signal,
+          interrupted: () => false,
+          now: () => elapsed,
+          delay: async (ms) => {
+            elapsed += ms;
+            index++;
+          },
+        }),
+    };
+  };
+  const held = typingKeys([[13, 65], [13, 65], [65], [65], []], [13, 65]);
+  await held.run();
+  assert(held.elapsed() > 0);
+  for (const key of [66, 16, 1]) {
+    await assert.rejects(
+      typingKeys([[13, 65], [13, 65, key], []], [13, 65]).run(),
+      /You took control/,
+    );
+  }
+  const stuck = typingKeys([[13, 65]], [13, 65]);
+  await assert.rejects(stuck.run(), /You took control/);
+  assert.equal(stuck.elapsed(), 600);
+});
+
+test("Windows typing continues through an empty or taskbar handover to the same window", async () => {
+  const target = 1n,
+    taskbar = 9n;
+  const typed = [];
+  const reads = [null, taskbar, target];
+  let count = 0,
+    checks = 0;
+  const driver = {
+    active: () => reads[Math.min(count++, reads.length - 1)],
+    passing: (w) => w === taskbar,
+    type: (value) => typed.push(value),
+  };
+  await typeWindowsText(
+    "ab",
+    driver,
+    () => {
+      checks++;
+    },
+    async () => {},
+    target,
+  );
+  assert.deepEqual(typed, ["a", "b"]);
+  assert.equal(checks, 4);
+
+  // A different real window still stops typing before the next character.
+  const wrong = [];
+  await assert.rejects(
+    typeWindowsText(
+      "abc",
+      {
+        active: () => 2n,
+        passing: () => false,
+        type: (value) => wrong.push(value),
+      },
+      () => {},
+      async () => {},
+      target,
+    ),
+    /target changed/,
+  );
+  assert.deepEqual(wrong, []);
 });

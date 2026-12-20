@@ -1336,6 +1336,20 @@ class Gemini {
         this.renewIfIdle();
         return;
       }
+      // When the last input could not be confirmed, no more input may be sent
+      // for this request. Stop here instead of asking the model to try again.
+      if (this.blocked?.()) {
+        const note =
+          turn.unconfirmed ||
+          "I couldn't confirm that action. Check the screen before trying again.";
+        this.finishTools(results, false);
+        this.turn = null;
+        turn.controller.abort();
+        clearTimeout(this.timer);
+        this.done(note, "note");
+        this.renewIfIdle();
+        return;
+      }
       this.arm();
       const data = await this.screen.update(this.direct);
       if (this.turn !== turn) return;

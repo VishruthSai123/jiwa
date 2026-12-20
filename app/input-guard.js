@@ -59,16 +59,44 @@ function watchSettling(mode, settleUntil, now = () => performance.now()) {
 
 // Windows sends a click wherever the cursor is. Use the user's tolerance to
 // decide whether to retry a drifting pointer, never to accept a nearby click.
-function alignWindowsPointer(target, current, screen, move, mode) {
+// Scaled displays turn an integer logical point into a physical pixel that
+// reads back a fraction of a pixel away, so when the physical cursor position
+// is available compare in physical pixels instead of demanding an exact
+// logical round-trip.
+function alignWindowsPointer(target, current, screen, move, mode, position) {
   const atTarget = (p) => p.x === target.x && p.y === target.y;
-  if (atTarget(current)) return;
   const physical = screen.dipToScreenPoint(target);
-  move(physical);
-  const observed = screen.getCursorScreenPoint();
-  if (atTarget(observed)) return;
-  if (mode && !movedDuringAction(mode, target, observed)) {
+  const atPhysical = (p) => p && p.x === physical.x && p.y === physical.y;
+  let readPhysical = null;
+  if (position) {
+    try {
+      const p = position();
+      if (p && Number.isFinite(p.x) && Number.isFinite(p.y))
+        readPhysical = position;
+    } catch {}
+  }
+  if (!readPhysical) {
+    if (atTarget(current)) return;
     move(physical);
-    if (atTarget(screen.getCursorScreenPoint())) return;
+    const observed = screen.getCursorScreenPoint();
+    if (atTarget(observed)) return;
+    if (mode && !movedDuringAction(mode, target, observed)) {
+      move(physical);
+      if (atTarget(screen.getCursorScreenPoint())) return;
+    }
+    throw Error("Paused · The pointer moved off target");
+  }
+  // With physical pixels available, check the real cursor: a scaled display
+  // can floor the logical readback one pixel below an integer target.
+  if (atPhysical(readPhysical())) return;
+  move(physical);
+  if (atPhysical(readPhysical())) return;
+  if (
+    mode &&
+    !movedDuringAction(mode, target, screen.screenToDipPoint(readPhysical()))
+  ) {
+    move(physical);
+    if (atPhysical(readPhysical())) return;
   }
   throw Error("Paused · The pointer moved off target");
 }
@@ -140,13 +168,61 @@ async function waitForWindow(active, expected, check, delay) {
   return window;
 }
 
+// A Windows IME or media driver can leave Hangul/Kana or Play/Pause
+// reported down indefinitely. Only discount a state that predates the
+// request. The first release or fresh press ends the exception.
+function windowsKeyboard(read) {
+  const latched = new Set();
+  function held(key) {
+    const state = read(key);
+    if (!latched.has(key)) return state;
+    if (state < 0 && !(state & 1)) return 0;
+    latched.delete(key);
+    return state;
+  }
+  held.begin = () => {
+    latched.clear();
+    for (const key of [0x15, 0xb3]) if (read(key) < 0) latched.add(key);
+  };
+  return held;
+}
+
+// While the keyboard moves from one app to another, Windows names no window in
+// front, and often the taskbar in between. That usually takes less than 15 ms and
+// isn't a person taking over, so look again for a moment. Nothing may be sent
+// until a window is back, and the caller decides if it's the right one. `check`
+// runs after every pause and throws if someone takes over meanwhile. `passing`
+// tells which windows only pass through, unless it's the `expected` one.
+async function foreground(
+  active,
+  check,
+  delay = require("node:timers/promises").setTimeout,
+  { expected, passing = () => false } = {},
+) {
+  const deadline = performance.now() + 400;
+  for (;;) {
+    const window = active();
+    if (
+      (window && (window === expected || !passing(window))) ||
+      performance.now() >= deadline
+    )
+      return window;
+    await delay(5);
+    await check();
+  }
+}
+
 // Notepad can repeat the last VK_PACKET character in a burst. Give the
 // receiving window time to process each code point, including surrogate pairs.
 // The caller must supply the window selected before any approval wait.
 async function typeWindowsText(text, driver, check, delay, target) {
   for (const character of text) {
     await check();
-    if (!target || driver.active() !== target)
+    const { active, passing } = driver;
+    const now =
+      target &&
+      (await foreground(active, check, delay, { expected: target, passing }));
+    if (!target || now !== target)
       throw Object.assign(Error("Paused · The target changed. Ask again."), {
         changed: true,
       });
@@ -190,8 +266,10 @@ function waitForApprovalRelease(held, options) {
   return waitForRelease(held, [13, 16, 17, 0xa0, 0xa1, 0xa2, 0xa3], options);
 }
 
-function waitForEnterRelease(held, options) {
-  return waitForRelease(held, [13], options);
+// People who type fast press Enter before the last letter is up. `keys` are the
+// ones that were down when they sent the command. All of them have to lift.
+function waitForEnterRelease(held, { keys = [13], ...options }) {
+  return waitForRelease(held, keys, options);
 }
 
 // Screenshots and clicks depend on a display's bounds, scale and rotation.
@@ -214,7 +292,10 @@ module.exports = {
   watchMovement,
   watchSettling,
   alignWindowsPointer,
+  windowsKeys,
+  windowsKeyboard,
   windowsTyping,
+  foreground,
   waitForWindow,
   typeWindowsText,
   waitForApprovalRelease,

@@ -627,11 +627,24 @@ class Guard {
       step.action.includes("click") &&
       Number.isFinite(step.x) &&
       Number.isFinite(step.y);
-    const unchanged = (frame) =>
-      frame === observation.frame ||
-      (local && this.patchMatches(observation.frame, frame, step));
+    const goal =
+      (local || step.effect === "send") &&
+      expectation(step, observation, (await observation.map) || []);
+    const unchanged = async (frame) => {
+      if (frame === observation.frame) return true;
+      if (!local) return false;
+      if (!this.patchMatches(observation.frame, frame, step)) return false;
+      // A click can change a display or another part of the window instead
+      // of the button itself. Only a clear change beyond screenshot noise
+      // counts here; an expected control state still decides on its own.
+      return !(
+        !goal &&
+        this.elsewhereChanged &&
+        (await this.elsewhereChanged(observation.frame, frame))
+      );
+    };
     let frame = await next();
-    let same = unchanged(frame);
+    let same = await unchanged(frame);
     // A slow dialog should not cause the next step to land on the old UI.
     // Poll for visual feedback only, without resending input.
     for (const ms of more && (local || step.action === "open")
@@ -643,11 +656,8 @@ class Guard {
       if (ms > 120 && frame !== observation.frame) break;
       await this.delay(ms);
       frame = await next();
-      same = unchanged(frame);
+      same = await unchanged(frame);
     }
-    const goal =
-      (local || step.effect === "send") &&
-      expectation(step, observation, (await observation.map) || []);
     let labelChanged = false;
     if (goal) {
       same = !(await verifyGoal(goal, this, observation.window, signal));

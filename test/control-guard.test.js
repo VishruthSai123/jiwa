@@ -599,6 +599,55 @@ test("open aliases resolve to listed programs and still run without review", () 
   }
 });
 
+test("a click whose visible effect is elsewhere on screen is confirmed", async () => {
+  const { guard } = setup({ screen: ["before", "display-1"] });
+  guard.patchMatches = () => true;
+  const seen = [];
+  guard.elsewhereChanged = async (before, after) => {
+    seen.push([before, after]);
+    return true;
+  };
+  await guard.observe("before");
+  await guard.before(click, noop);
+  assert.match(await guard.after(click, false), /screen changed/);
+  assert.equal(guard.unverifiedClick, false);
+  assert.equal(guard.unverified, false);
+  assert.deepEqual(seen, [["before", "display-1"]]);
+});
+test("a click with no change anywhere stays unconfirmed", async () => {
+  const { guard } = setup({ screen: ["before", "same-noise"] });
+  guard.patchMatches = () => true;
+  guard.elsewhereChanged = async () => false;
+  await guard.observe("before");
+  await guard.before(click, noop);
+  assert.match(await guard.after(click, false), /near the click/);
+  assert.equal(guard.unverifiedClick, true);
+});
+test("an expected control state is not replaced by a change elsewhere", async () => {
+  const connect = { ...button, name: "Connect" };
+  const guard = new Guard({
+    bounds: () => bounds,
+    access: new Access(
+      { snapshot: () => view(connect), press: () => true, matches: () => true },
+      120,
+    ),
+    read: async () => "after",
+    patchMatches: () => true,
+    elsewhereChanged: async () => {
+      assert.fail("control state must decide on its own");
+    },
+    approve: async () => false,
+    showLabel: () => {},
+    delay: noop,
+    reviewMode: () => "never",
+  });
+  await guard.observe("before");
+  const step = { ...click, target: "Connect", goal: true };
+  await guard.before(step, noop);
+  assert.match(await guard.after(step, false), /near the click/);
+  assert.equal(guard.unverifiedClick, true);
+});
+
 test("a slow dialog gets time to appear before the dependent action, without a second click", async () => {
   const { guard, events } = setup({
     screen: ["before", "before", "before", "dialog"],

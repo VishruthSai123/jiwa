@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { setTimeout: delay } = require("node:timers/promises");
-const { Visibility, watchActiveWindow } = require("../app/visibility");
+const { Visibility, letGo, watchActiveWindow } = require("../app/visibility");
 
 function fakeWindow() {
   let destroyed = false;
@@ -149,4 +149,63 @@ test("watchActiveWindow cleanup stops polling immediately", async () => {
   stop();
   await delay(30);
   assert.equal(reads, 0);
+});
+
+test("letGo gives the keyboard back and yields when Windows keeps the bar focused", () => {
+  const handoff = ({ staysFocused }) => {
+    const events = [];
+    const win = {
+      focused: true,
+      visible: true,
+      blur() {
+        events.push("blur");
+        if (!staysFocused) win.focused = false;
+      },
+      isVisible: () => win.visible,
+      isFocused: () => win.focused,
+      hide() {
+        events.push("hide");
+        win.visible = false;
+      },
+      showInactive() {
+        events.push("showInactive");
+        win.visible = true;
+      },
+      events,
+    };
+    return win;
+  };
+  const ordinary = handoff({ staysFocused: false });
+  assert.equal(
+    letGo(ordinary, 7n, (t) => ordinary.events.push("focus:" + t), "win32"),
+    false,
+  );
+  assert.deepEqual(ordinary.events, ["blur", "focus:7"]);
+
+  const stubborn = handoff({ staysFocused: true });
+  let focused = 0;
+  const forced = letGo(
+    stubborn,
+    7n,
+    (t) => {
+      stubborn.events.push("focus:" + t);
+      if (++focused === 2) stubborn.focused = false;
+    },
+    "win32",
+  );
+  assert.equal(forced, true);
+  assert.deepEqual(stubborn.events, [
+    "blur",
+    "focus:7",
+    "hide",
+    "showInactive",
+    "focus:7",
+  ]);
+  assert.equal(stubborn.visible, true);
+  assert.equal(stubborn.focused, false);
+
+  // Other platforms, or no window to return to, never hide the bar.
+  const other = handoff({ staysFocused: true });
+  assert.equal(letGo(other, undefined, undefined, "darwin"), false);
+  assert.deepEqual(other.events, ["blur"]);
 });
