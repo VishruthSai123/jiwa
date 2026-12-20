@@ -16,5 +16,5 @@ export const CLOSE = {
   limit: 4429,
   draining: 4503,
 };
-export const HEARTBEAT_MS = 15000;
-export const SILENCE_MS = 45000;
+export const HEARTBEAT_MS = 10000;
+export const SILENCE_MS = 30000;

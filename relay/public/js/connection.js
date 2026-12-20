@@ -114,6 +114,34 @@ export class JiwaClient {
     this.connect();
   }
 
+  // Called when the app or network returns. A live socket gets an immediate
+  // ping probe (and is replaced if the PC has been silent); a closed socket
+  // reconnects right away.
+  kick() {
+    if (this.stopped) return;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.phase === "ready") {
+      if (Date.now() - this.lastSeen > 12000) {
+        const ws = this.ws;
+        this.ws = null;
+        this.clearTimers();
+        this.phase = "idle";
+        this.aesSend = null;
+        this.aesRecv = null;
+        this.rejectPending("Connection lost.");
+        try {
+          ws.close();
+        } catch {}
+        this.attempt = 0;
+        this.setStatus("reconnecting", "Connection lost. Reconnecting…");
+        this.scheduleReconnect();
+        return;
+      }
+      this.sendControl({ t: "ping" }).catch(() => {});
+      return;
+    }
+    this.reconnectNow();
+  }
+
   clearTimers() {
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;

@@ -105,6 +105,7 @@ const state = {
 let audio = new VoiceAudio();
 let screenRequestPending = false;
 let lastVoiceOwner = null;
+let lastSnapshotKey = null;
 
 // ---------- toast ----------
 
@@ -179,10 +180,43 @@ function resetScreenLocal(unsubscribe = false) {
     state.client?.request({ t: "screen.subscribe", on: false }).catch(() => {});
 }
 
+function snapshotKey(snapshot) {
+  const s = snapshot?.state || {};
+  const t = s.transcript || {};
+  const last = state.events[state.events.length - 1];
+  return JSON.stringify({
+    scopes: snapshot?.scopes,
+    caps: snapshot?.capabilities,
+    status: s.status,
+    headline: s.headline,
+    active: s.active,
+    busy: s.busy,
+    reviewing: s.reviewing,
+    voice: s.voice,
+    plan: s.plan,
+    hasLive: !!(t.partial || t.heard),
+    hasReply: !!t.reply,
+    events: state.events.length + ":" + (last?.seq ?? 0),
+  });
+}
+
+// Transcript text changes many times per second while Jiwa talks. Update
+// those text nodes in place instead of replacing the whole screen (which
+// would interrupt taps, scroll and focus).
+function updateTranscriptDom() {
+  const t = state.snapshot?.state?.transcript || {};
+  const live = t.partial || t.heard || "";
+  for (const el of document.querySelectorAll('[data-transcript="live"]'))
+    el.textContent = live;
+  for (const el of document.querySelectorAll('[data-transcript="reply"]'))
+    el.textContent = t.reply || "";
+}
+
 function startHost(host) {
   if (state.client) state.client.stop();
   stopLocalAudio();
   resetScreenLocal(false);
+  lastSnapshotKey = null;
   state.host = host;
   state.snapshot = null;
   state.events = [];
@@ -198,12 +232,15 @@ function startHost(host) {
     onStatus(status) {
       if (state.client !== client) return;
       const wasConnected = state.status.state === "connected";
+      const changed = state.status.state !== status.state || state.status.error !== status.error;
       state.status = status;
+      if (changed) lastSnapshotKey = null;
       if (status.state === "connected" && !wasConnected) {
         // A fresh connection (possibly after Jiwa restarted) replaces local
         // activity with the snapshot the PC sends right after authentication.
         state.events = [];
         state.eventSeen = new Set();
+        lastSnapshotKey = null;
       }
       if (status.state !== "connected") {
         if (state.ui.call.active || state.ui.call.starting) {
@@ -226,13 +263,21 @@ function startHost(host) {
         if (owner === "pc") toast("Voice moved to the PC.");
         else if (owner === "other") toast("Voice is active on another phone.");
         else toast("Voice session ended.");
+        return;
       }
       lastVoiceOwner = owner;
-      render();
+      const key = snapshotKey(snapshot);
+      if (key !== lastSnapshotKey) {
+        lastSnapshotKey = key;
+        render();
+      } else {
+        updateTranscriptDom();
+      }
     },
     onEvent(event) {
       if (state.client !== client) return;
       mergeEvents([event]);
+      lastSnapshotKey = snapshotKey(state.snapshot);
       render();
     },
     onAudio(bytes) {
@@ -802,9 +847,9 @@ function renderHome() {
   const transcript = s.transcript || {};
   const replyPreview =
     transcript.partial || transcript.heard
-      ? `<div class="bubble live"><small>${ownCall || s.voice?.active ? "Heard" : "Listening"}</small><p>${esc(transcript.partial || transcript.heard)}</p></div>`
+      ? `<div class="bubble live"><small>${ownCall || s.voice?.active ? "Heard" : "Listening"}</small><p data-transcript="live">${esc(transcript.partial || transcript.heard)}</p></div>`
       : transcript.reply
-        ? `<div class="bubble reply"><small>Jiwa</small><p>${esc(transcript.reply)}</p></div>`
+        ? `<div class="bubble reply"><small>Jiwa</small><p data-transcript="reply">${esc(transcript.reply)}</p></div>`
         : "";
   const plan = s.plan;
   const planHtml = plan
@@ -889,8 +934,8 @@ function renderVoice() {
         <h2 class="headline">${esc(s.headline || (starting ? "Connecting…" : "Listening…"))}</h2>
         ${s.voice?.model ? `<p class="fine center">${esc(s.voice.model)}</p>` : ""}
         <div class="transcript">
-          ${transcript.partial || transcript.heard ? `<div class="bubble live"><small>You</small><p>${esc(transcript.partial || transcript.heard)}</p></div>` : ""}
-          ${transcript.reply ? `<div class="bubble reply"><small>Jiwa</small><p>${esc(transcript.reply)}</p></div>` : ""}
+          ${transcript.partial || transcript.heard ? `<div class="bubble live"><small>You</small><p data-transcript="live">${esc(transcript.partial || transcript.heard)}</p></div>` : ""}
+          ${transcript.reply ? `<div class="bubble reply"><small>Jiwa</small><p data-transcript="reply">${esc(transcript.reply)}</p></div>` : ""}
           ${!transcript.partial && !transcript.heard && !transcript.reply ? `<p class="empty center">${starting ? "Keep this screen open while the call connects." : "Say what you need. Jiwa can see the PC screen while you talk."}</p>` : ""}
         </div>
         ${s.reviewing ? `<div class="banner info"><span>Waiting for approval on your PC. Answer the prompt there.</span></div>` : ""}
@@ -898,7 +943,7 @@ function renderVoice() {
           <button class="btn ${s.voice?.muted ? "primary" : ""}" data-action="toggle-mute" ${connected && calling ? "" : "disabled"}>${icon("mic", 18)} ${s.voice?.muted ? "Unmute" : "Mute"}</button>
           <button class="btn danger" data-action="end-call">${icon("stop", 18)} End call</button>
         </div>
-        <p class="fine center">Leaving the app ends the call. Approvals stay on your PC.</p>
+        <p class="fine center">Closing the app ends the call. Screen view pauses when you switch away. Approvals stay on your PC.</p>
       </section>
       <section class="card">
         <h3>Recent replies</h3>
@@ -912,8 +957,8 @@ function renderVoice() {
         <div class="pulse on"><span></span><span></span><span></span></div>
         <h2>Voice is active on ${s.voice?.owner === "other" ? "another phone" : "your PC"}</h2>
         <p>Only one microphone can drive Jiwa at a time. You can follow the live transcript here, or stop the session.</p>
-        ${transcript.partial || transcript.heard ? `<div class="bubble live"><small>Heard</small><p>${esc(transcript.partial || transcript.heard)}</p></div>` : ""}
-        ${transcript.reply ? `<div class="bubble reply"><small>Jiwa</small><p>${esc(transcript.reply)}</p></div>` : ""}
+        ${transcript.partial || transcript.heard ? `<div class="bubble live"><small>Heard</small><p data-transcript="live">${esc(transcript.partial || transcript.heard)}</p></div>` : ""}
+        ${transcript.reply ? `<div class="bubble reply"><small>Jiwa</small><p data-transcript="reply">${esc(transcript.reply)}</p></div>` : ""}
         ${hasScope("voice") || hasScope("commands") ? `<button class="btn danger" data-action="stop">${icon("stop", 18)} Stop session</button>` : ""}
       </section>`;
   }
@@ -1276,10 +1321,16 @@ function handlePageHidden() {
 }
 
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "hidden") handlePageHidden();
-  else {
-    state.client?.reconnectNow();
-    if (state.view === "main") render();
+  if (document.visibilityState === "hidden") {
+    // Keep an active call alive if the person briefly switches apps or the
+    // screen dims; only screen viewing pauses while hidden.
+    leaveScreen();
+  } else {
+    state.client?.kick();
+    if (state.view === "main") {
+      lastSnapshotKey = null;
+      render();
+    }
   }
 });
 
@@ -1287,7 +1338,7 @@ window.addEventListener("pagehide", () => {
   handlePageHidden();
 });
 
-window.addEventListener("online", () => state.client?.reconnectNow());
+window.addEventListener("online", () => state.client?.kick());
 
 async function acceptHashOffer() {
   if (!location.hash.startsWith("#p=")) return false;
