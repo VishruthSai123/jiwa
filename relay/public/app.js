@@ -72,13 +72,6 @@ function fmtTime(at) {
   }
 }
 
-function fmtClock(ms) {
-  const total = Math.max(0, Math.floor(ms / 1000));
-  const m = Math.floor(total / 60);
-  const s = total % 60;
-  return m + ":" + String(s).padStart(2, "0");
-}
-
 // ---------- theme ----------
 
 const mediaDark = window.matchMedia?.("(prefers-color-scheme: dark)");
@@ -140,6 +133,7 @@ try {
     head: "big",
     body: "slight",
     restingMood: "calm",
+    followPointer: false,
     colours: { feelings: blue },
   });
 } catch {}
@@ -212,6 +206,11 @@ const state = {
     confirmUnpair: false,
     sheet: null,
     previewHidden: false,
+    mainKey: null,
+    placeholderKey: null,
+    workKey: null,
+    voiceKey: null,
+    callPreviewKey: null,
     call: {
       active: false,
       starting: false,
@@ -221,6 +220,7 @@ const state = {
       lastAudioAt: 0,
       error: "",
       voiceDetected: false,
+      ignoreReply: "",
     },
     screen: {
       subscribed: false,
@@ -234,18 +234,32 @@ const state = {
 
 let audio = new VoiceAudio();
 let screenRequestPending = false;
-let lastSnapshotKey = null;
+let screenRoot = null;
+let overlayRoot = null;
 
 // ---------- helpers ----------
+
+function ensureRoots() {
+  if (screenRoot?.isConnected && overlayRoot?.isConnected) return;
+  appEl.innerHTML = '<div id="screenRoot"></div><div id="overlayRoot"></div>';
+  screenRoot = document.getElementById("screenRoot");
+  overlayRoot = document.getElementById("overlayRoot");
+}
+
+function renderOverlay() {
+  ensureRoots();
+  const sheet = state.view === "main" && state.ui.sheet ? renderSheet() : "";
+  overlayRoot.innerHTML = sheet + renderToast();
+}
 
 function toast(message, ms = 3600) {
   state.ui.toast = String(message || "").slice(0, 300);
   clearTimeout(state.ui.toastTimer);
   state.ui.toastTimer = setTimeout(() => {
     state.ui.toast = "";
-    render();
+    renderOverlay();
   }, ms);
-  render();
+  renderOverlay();
 }
 
 function mergeEvents(list) {
@@ -300,8 +314,9 @@ function currentSpeechText() {
   if (!state.ui.call.active) return "";
   if (s.voice?.muted) return "Microphone muted";
   if (t.partial || t.heard) return t.partial || t.heard;
-  if (t.reply) return t.reply;
-  return "Listening…";
+  if (t.reply && t.reply !== state.ui.call.ignoreReply) return t.reply;
+  if (t.reply && state.ui.call.lastAudioAt) return t.reply;
+  return "Listening...";
 }
 
 function idleBubbleText() {
@@ -357,17 +372,17 @@ function updateVisiActivity() {
 }
 
 function reactMood(kind) {
-  if (kind === "connected") visiFeel("warm", { hold: 2.4 });
+  // The resting mood is calm blue, matching the reference character. Keep
+  // colours in that family and express events through accents and activity.
+  if (kind === "connected" || kind === "voice-start") visiFeel("calm", { hold: 1.5 });
   else if (kind === "done" || kind === "reply") {
-    visiFeel("delighted", { hold: 2.4 });
+    visiFeel("calm", { hold: 1.2 });
     visiAccent("soft-nod");
   } else if (kind === "error" || kind === "paused" || kind === "notice") {
-    visiFeel("unsure", { hold: 2.4 });
-  } else if (kind === "review") visiFeel("curious", { hold: 3 });
-  else if (kind === "voice-start") visiFeel("warm", { hold: 2 });
-  else if (kind === "voice-end") visiFeel("calm", { hold: 1.5 });
-  else if (kind === "offline") visiFeel("unsure", { hold: 2.5 });
-  else if (kind === "blocked") visiFeel("deflated", { hold: 3 });
+    visiAccent("tilt", { size: 0.8 });
+  } else if (kind === "review") visiFeel("calm", { hold: 2 });
+  else if (kind === "voice-end") visiFeel("calm", { hold: 1.2 });
+  else if (kind === "offline" || kind === "blocked") visiFeel("unsure", { hold: 2.4 });
 }
 
 // ---------- transcript + snapshot rendering ----------
@@ -413,6 +428,7 @@ function stopLocalAudio() {
   state.ui.call.playbackLevel = 0;
   state.ui.call.lastAudioAt = 0;
   state.ui.call.voiceDetected = false;
+  state.ui.call.ignoreReply = "";
   state.ui.previewHidden = false;
   lastVisiActivity = null;
   if (visi) visiTry(() => visi.voice(null));
@@ -464,7 +480,7 @@ async function syncScreen() {
       if (state.client === client) state.ui.screen.error = error.message;
     } finally {
       screenRequestPending = false;
-      render();
+      if (state.view === "main") refreshMain();
     }
     return;
   }
@@ -472,7 +488,7 @@ async function syncScreen() {
     state.ui.screen.subscribed = false;
     state.ui.screen.live = false;
     client.request({ t: "screen.subscribe", on: false }).catch(() => {});
-    render();
+    if (state.view === "main") refreshMain();
   }
 }
 
@@ -494,21 +510,7 @@ function handleScreenFrame(payload) {
   state.ui.screen.frameUrl = url;
   state.ui.screen.lastFrameAt = Date.now();
   state.ui.screen.error = "";
-  const img = document.getElementById("screenFrame");
-  if (img) {
-    img.src = url;
-    img.hidden = false;
-    const placeholder = document.getElementById("screenPlaceholder");
-    if (placeholder) placeholder.hidden = true;
-    document.getElementById("previewCard")?.classList.add("has-frame");
-    const badge = document.getElementById("screenBadge");
-    if (badge) {
-      badge.textContent = "LIVE";
-      badge.classList.add("live-on");
-    }
-  } else {
-    render();
-  }
+  updatePreviewDom();
   if (previous) setTimeout(() => URL.revokeObjectURL(previous), 1500);
 }
 
@@ -519,7 +521,6 @@ function startHost(host) {
   stopLocalAudio();
   resetScreenLocal(false);
   destroyVisi();
-  lastSnapshotKey = null;
   lastVisiActivity = null;
   state.host = host;
   state.snapshot = null;
@@ -530,6 +531,11 @@ function startHost(host) {
   state.ui.confirmUnpair = false;
   state.ui.sheet = null;
   state.ui.previewHidden = false;
+  state.ui.mainKey = null;
+  state.ui.placeholderKey = null;
+  state.ui.workKey = null;
+  state.ui.voiceKey = null;
+  state.ui.callPreviewKey = null;
   state.ui.call = {
     active: false,
     starting: false,
@@ -539,6 +545,7 @@ function startHost(host) {
     lastAudioAt: 0,
     error: "",
     voiceDetected: false,
+    ignoreReply: "",
   };
   state.ui.screen = { subscribed: false, error: "", frameUrl: null, lastFrameAt: 0, live: false };
   state.view = "main";
@@ -550,11 +557,9 @@ function startHost(host) {
       const changed =
         state.status.state !== status.state || state.status.error !== status.error;
       state.status = status;
-      if (changed) lastSnapshotKey = null;
       if (status.state === "connected" && !wasConnected) {
         state.events = [];
         state.eventSeen = new Set();
-        lastSnapshotKey = null;
         reactMood("connected");
       } else if (wasConnected && status.state !== "connected") {
         if (["revoked", "rejected", "version"].includes(status.state))
@@ -568,7 +573,7 @@ function startHost(host) {
           state.ui.screen.live = false;
         }
       }
-      render();
+      refreshMain();
       updateVisiActivity();
     },
     onState(snapshot) {
@@ -578,20 +583,14 @@ function startHost(host) {
       const owner = snapshot.state?.voice?.owner || null;
       if (state.ui.call.active && owner !== "phone") {
         stopLocalAudio();
+        refreshMain();
         if (owner === "pc") toast("Voice moved to the PC.");
         else if (owner === "other") toast("Voice is active on another phone.");
         else toast("Voice session ended.");
-        render();
         updateVisiActivity();
         return;
       }
-      const key = snapshotKey(snapshot);
-      if (key !== lastSnapshotKey) {
-        lastSnapshotKey = key;
-        render();
-      } else {
-        updateTranscriptDom();
-      }
+      refreshMain();
       updateVisiActivity();
     },
     onEvent(event) {
@@ -601,8 +600,7 @@ function startHost(host) {
       else if (event.kind === "voice") reactMood("voice-end");
       else if (["done", "reply", "error", "paused", "notice", "review"].includes(event.kind))
         reactMood(event.kind);
-      lastSnapshotKey = snapshotKey(state.snapshot);
-      render();
+      refreshMain();
       updateVisiActivity();
     },
     onAudio(bytes) {
@@ -628,7 +626,7 @@ function startHost(host) {
       state.ui.screen.subscribed = false;
       state.ui.screen.live = false;
       state.ui.screen.error = String(message || "Screen viewing stopped.");
-      render();
+      refreshMain();
     },
   });
   state.client = client;
@@ -652,10 +650,10 @@ async function startCall() {
   if (s.busy) return toast("The PC is busy. Try again when Jiwa is free.");
   state.ui.call.starting = true;
   state.ui.call.error = "";
+  state.ui.call.ignoreReply = snapshotState().transcript?.reply || "";
   state.ui.previewHidden = true;
   state.ui.sheet = null;
-  lastSnapshotKey = null;
-  render();
+  refreshMain(); // idle -> call layout (single Visi mount for the call)
   let startedOnHost = false;
   try {
     const data = await client.request({ t: "voice.start" }, { timeoutMs: 30000 });
@@ -696,8 +694,8 @@ async function startCall() {
     state.ui.call.startedAt = Date.now();
     state.ui.call.lastAudioAt = 0;
     lastVisiActivity = null;
-    render();
-    visiFeel("warm", { hold: 2 });
+    refreshMain(); // call layout stays mounted; only patches controls
+    visiFeel("calm", { hold: 1.5 });
     updateVisiActivity();
     if (lastVisiActivity === "listening") visiAccent("soft-nod");
   } catch (error) {
@@ -705,8 +703,7 @@ async function startCall() {
     stopLocalAudio();
     state.ui.call.error = error?.message || "Voice could not start.";
     if (startedOnHost) client.request({ t: "voice.stop" }).catch(() => {});
-    lastSnapshotKey = null;
-    render();
+    refreshMain(); // call -> idle layout
     toast(state.ui.call.error);
     updateVisiActivity();
   }
@@ -715,8 +712,8 @@ async function startCall() {
 async function endCall() {
   const client = state.client;
   stopLocalAudio();
-  lastSnapshotKey = null;
-  render();
+  refreshMain(); // call -> idle layout
+  renderOverlay();
   updateVisiActivity();
   if (client && isConnected()) client.request({ t: "voice.stop" }).catch(() => {});
 }
@@ -727,7 +724,7 @@ async function toggleMute() {
   const muted = !!snapshotState().voice?.muted;
   try {
     await client.request({ t: "voice.muted", on: !muted });
-    visiFeel(!muted ? "docile" : "warm", { hold: 1.6 });
+    visiFeel("calm", { hold: 1.2 });
   } catch (error) {
     toast(error.message);
   }
@@ -740,10 +737,12 @@ async function sendStop() {
     return toast("Stop access is off for this phone.");
   try {
     await client.request({ t: "command.stop" });
+    const wasCall = state.ui.call.active || state.ui.call.starting;
+    if (wasCall) stopLocalAudio();
     state.ui.sheet = null;
-    if (state.ui.call.active) stopLocalAudio();
-    lastSnapshotKey = null;
-    render();
+    refreshMain();
+    renderOverlay();
+    updateVisiActivity();
   } catch (error) {
     toast(error.message);
   }
@@ -760,8 +759,11 @@ async function sendCommand(text) {
   if (trimmed.length > 5000) return toast("Use a command up to 5,000 characters.");
   try {
     await client.request({ t: "command.send", text: trimmed });
-    if (state.ui.commandDraft.trim() === trimmed) state.ui.commandDraft = "";
-    render();
+    if (state.ui.commandDraft.trim() === trimmed) {
+      state.ui.commandDraft = "";
+      const input = document.getElementById("commandInput");
+      if (input) input.value = "";
+    }
   } catch (error) {
     toast(error.message);
   }
@@ -789,7 +791,7 @@ function cancelPairing() {
   resetPairUi();
   if (state.host && state.client) {
     state.view = "main";
-    lastSnapshotKey = null;
+    state.ui.mainKey = null;
     render();
     return;
   }
@@ -992,11 +994,14 @@ function statusBanner() {
 // ---------- rendering: preview ----------
 
 function previewPlaceholder() {
+  if (state.ui.previewHidden) {
+    return `<div class="preview-empty">${icon("eye", 26)}<p>Preview hidden. Tap here or use + to show it.</p></div>`;
+  }
   if (!hasScope("screen")) {
     return `<div class="preview-empty">${icon("lock", 26)}<p>Screen access is off for this pairing.</p></div>`;
   }
   if (state.ui.screen.error) {
-    return `<div class="preview-empty">${icon("monitor", 28)}<p>${esc(state.ui.screen.error)}</p><button class="mini-btn" data-action="screen-retry">Try again</button></div>`;
+    return `<div class="preview-empty">${icon("monitor", 28)}<p>${esc(state.ui.screen.error)}</p><button class="mini-btn" type="button" data-action="screen-retry">Try again</button></div>`;
   }
   return `<div class="preview-placeholder">
       <div class="mock-window">
@@ -1011,35 +1016,91 @@ function previewPlaceholder() {
           </div>
         </div>
       </div>
-      ${isConnected() ? "" : `<div class="preview-wait">Waiting for your PC…</div>`}
+      ${isConnected() ? "" : `<div class="preview-wait">Waiting for your PC...</div>`}
     </div>`;
 }
 
-function previewCard({ callMode = false } = {}) {
-  const live = isConnected() && state.ui.screen.subscribed;
+function previewBadgeInfo() {
+  const active = isConnected() && state.ui.screen.subscribed;
   const hasFrame = !!state.ui.screen.frameUrl;
-  const badgeClass = live && hasFrame ? "live-pill live-on" : "live-pill";
-  const badgeText = live ? (hasFrame ? "LIVE" : "CONNECT") : isConnected() ? "PAUSED" : "OFFLINE";
-  const inner = `<div class="preview-body" data-action="preview-fullscreen" role="button" tabindex="0" aria-label="PC screen preview">
-      <img id="screenFrame" class="screen-frame" alt="Live view of your PC screen" ${hasFrame ? `src="${esc(state.ui.screen.frameUrl)}"` : "hidden"} />
-      <div id="screenPlaceholder" class="preview-placeholder-wrap" ${hasFrame ? "hidden" : ""}>${previewPlaceholder()}</div>
-    </div>`;
+  return {
+    hasFrame,
+    text: active ? (hasFrame ? "LIVE" : "CONNECT") : isConnected() ? "PAUSED" : "OFFLINE",
+    on: active && hasFrame,
+  };
+}
+
+function previewCard({ callMode = false } = {}) {
+  const { hasFrame, text, on } = previewBadgeInfo();
   return `<div id="previewCard" class="preview-card ${hasFrame ? "has-frame" : ""} ${callMode ? "call-preview" : ""}">
     <div class="preview-head">
       <span class="preview-title">Windows Preview</span>
-      <span id="screenBadge" class="${badgeClass}"><i></i>${badgeText}</span>
+      <span id="screenBadge" class="live-pill ${on ? "live-on" : ""}"><i></i>${text}</span>
     </div>
-    ${inner}
+    <div class="preview-body" data-action="preview-fullscreen" role="button" tabindex="0" aria-label="PC screen preview">
+      <img id="screenFrame" class="screen-frame" alt="Live view of your PC screen" ${hasFrame ? `src="${esc(state.ui.screen.frameUrl)}"` : "hidden"} />
+      <div id="screenPlaceholder" class="preview-placeholder-wrap" ${hasFrame ? "hidden" : ""}>${previewPlaceholder()}</div>
+    </div>
   </div>`;
 }
 
 function collapsedPreview() {
-  return `<div class="preview-card call-preview collapsed" id="previewCollapsed">
-    <span>Windows Preview</span>
-  </div>`;
+  return `<div class="preview-card call-preview collapsed" id="previewCollapsed"><span>Windows Preview</span></div>`;
 }
 
-// ---------- rendering: work / recent ----------
+function callPreviewHtml() {
+  const hidden = state.ui.previewHidden;
+  return `<button class="hide-pill" type="button" data-action="toggle-preview" aria-label="${hidden ? "Show PC preview" : "Hide PC preview"}">${hidden ? "Show" : "Hide"}</button>
+    ${hidden ? collapsedPreview() : previewCard({ callMode: true })}`;
+}
+
+// Patch preview state without replacing the Visi canvas or the rest of the page.
+function updatePreviewDom(force = false) {
+  const { hasFrame, text, on } = previewBadgeInfo();
+  for (const badge of document.querySelectorAll(".preview-card .live-pill")) {
+    badge.classList.toggle("live-on", on);
+    if ((badge.textContent || "").trim() !== text) badge.innerHTML = `<i></i>${text}`;
+  }
+  const img = document.getElementById("screenFrame");
+  if (img) {
+    if (hasFrame) {
+      const wanted = state.ui.screen.frameUrl;
+      if (img.getAttribute("src") !== wanted) img.src = wanted;
+      img.hidden = false;
+    } else {
+      img.hidden = true;
+      img.removeAttribute("src");
+    }
+  }
+  const holder = document.getElementById("screenPlaceholder");
+  if (holder) {
+    holder.hidden = hasFrame;
+    const sig = JSON.stringify([
+      state.ui.previewHidden,
+      hasScope("screen"),
+      state.ui.screen.error,
+      isConnected(),
+    ]);
+    if (!hasFrame && (force || sig !== state.ui.placeholderKey)) {
+      state.ui.placeholderKey = sig;
+      holder.innerHTML = previewPlaceholder();
+    } else if (hasFrame) {
+      holder.replaceChildren();
+    }
+  }
+}
+
+// ---------- rendering: work / sections ----------
+
+function workSlotHtml() {
+  const s = snapshotState();
+  return s.plan ? renderPlanSection(s.plan) : renderBusySection(s);
+}
+
+function workSignature() {
+  const s = snapshotState();
+  return JSON.stringify([s.plan, s.busy, s.headline]);
+}
 
 function planRows(plan) {
   const titles = Array.isArray(plan.stepTitles) && plan.stepTitles.length
@@ -1132,27 +1193,6 @@ function renderBusySection(s) {
   </section>`;
 }
 
-function recentEvents(limit = 2) {
-  return [...state.events].sort((a, b) => b.seq - a.seq).slice(0, limit);
-}
-
-function renderRecentSection() {
-  if (!state.events.length) return "";
-  return `<section class="session-section">
-    <div class="section-head"><h2>Recent</h2><button class="text-btn" data-action="open-activity">View all</button></div>
-    <div class="recent-card">
-      ${recentEvents(2)
-        .map(
-          (event) => `<div class="recent-row">
-            <span class="recent-dot" data-kind="${esc(event.kind)}"></span>
-            <div class="recent-copy"><p>${esc(event.text)}</p><small>${fmtTime(event.at)} · ${esc(event.kind)}</small></div>
-          </div>`,
-        )
-        .join("")}
-    </div>
-  </section>`;
-}
-
 // ---------- rendering: voice row / composer ----------
 
 function voiceAvailability() {
@@ -1176,6 +1216,19 @@ function voiceAvailability() {
   return { disabled: false, note: "" };
 }
 
+function voiceRowSignature() {
+  const s = snapshotState();
+  return JSON.stringify([
+    voiceAvailability(),
+    state.ui.call.error,
+    s.voice,
+    s.busy,
+    s.reviewing,
+    state.snapshot?.capabilities?.voice,
+    isConnected(),
+  ]);
+}
+
 function renderVoiceRow() {
   const avail = voiceAvailability();
   return `<section class="voice-row">
@@ -1183,7 +1236,7 @@ function renderVoiceRow() {
       <h3>Voice call</h3>
       <p>Talk to Jiwa from your phone.</p>
     </div>
-    <button class="btn dark pill-btn" data-action="start-call" ${avail.disabled ? "disabled" : ""}>${icon("phone", 17)} Start call</button>
+    <button class="btn dark pill-btn" data-action="start-call" ${avail.disabled ? "disabled" : ""}>${icon("phone", 16)} Start call</button>
   </section>
   ${avail.note ? `<p class="voice-note">${esc(avail.note)}</p>` : ""}
   ${state.ui.call.error && !avail.note ? `<p class="voice-note error">${esc(state.ui.call.error)}</p>` : ""}`;
@@ -1192,52 +1245,55 @@ function renderVoiceRow() {
 function renderComposer() {
   const commandsOn = hasScope("commands");
   const draft = state.ui.commandDraft;
-  const inCall = state.ui.call.active || state.ui.call.starting;
   const placeholder = !commandsOn
     ? "Commands are off for this pairing"
     : !isConnected()
-      ? "Waiting for your PC…"
-      : inCall
-        ? "Send instructions…"
-        : "Send instructions…";
+      ? "Waiting for your PC..."
+      : "Send instructions...";
   return `<footer class="composer-dock">
     <form id="commandForm" class="composer" autocomplete="off">
-      <button type="button" class="composer-plus" data-action="open-actions" aria-label="Quick actions">${icon("plus", 22)}</button>
+      <button type="button" class="composer-plus" data-action="open-actions" aria-label="Quick actions">${icon("plus", 20)}</button>
       <input id="commandInput" maxlength="5000" autocomplete="off" enterkeyhint="send" placeholder="${esc(placeholder)}" aria-label="Instruction for your PC" value="${esc(draft)}" ${commandsOn ? "" : "disabled"} />
-      <button class="composer-send" type="submit" aria-label="Send instruction" ${commandsOn ? "" : "disabled"}>${icon("arrowUp", 20)}</button>
+      <button class="composer-send" type="submit" aria-label="Send instruction" ${commandsOn ? "" : "disabled"}>${icon("arrowUp", 18)}</button>
     </form>
   </footer>`;
 }
 
 // ---------- rendering: main views ----------
 
+function idleStatusLine() {
+  if (!isConnected()) return state.status.error || "Connecting to your PC...";
+  return `${state.host?.hostName || "PC"} · Connected from your phone`;
+}
+
+function idleBanners() {
+  return statusBanner() + (snapshotState().reviewing ? `<div class="banner info" role="status"><span>Waiting for approval on your PC. Approvals stay on the PC.</span></div>` : "");
+}
+
+function idleShowBubble() {
+  const t = transcript();
+  return !!(t.reply || t.partial || t.heard || state.ui.call.error);
+}
+
 function renderIdleArea() {
   const s = snapshotState();
-  const plan = s.plan;
-  const connected = isConnected();
-  let statusLine;
-  if (!connected) statusLine = state.status.error || "Connecting to your PC…";
-  else statusLine = `${state.host?.hostName || "PC"} · Connected from your phone`;
-  const t = transcript();
-  const showWork = !!plan || !!s.busy;
-  const showBubble = !!(t.reply || t.partial || t.heard || state.ui.call.error);
+  const showWork = !!s.plan || !!s.busy;
+  const showBubble = idleShowBubble();
   return `<section class="session-head">
       <h1>Remote session</h1>
-      <p class="session-sub">${icon("monitor", 16)}<span>${esc(statusLine)}</span></p>
+      <p class="session-sub">${icon("monitor", 14)}<span id="sessionSubText">${esc(idleStatusLine())}</span></p>
     </section>
-    ${statusBanner()}
-    ${s.reviewing ? `<div class="banner info" role="status"><span>Waiting for approval on your PC. Approvals stay on the PC.</span></div>` : ""}
+    <div id="bannerSlot">${idleBanners()}</div>
     <section class="preview-section">${previewCard()}</section>
-    ${plan ? renderPlanSection(plan) : s.busy ? renderBusySection(s) : ""}
     ${
       showWork
-        ? ""
+        ? `<div id="workSlot">${workSlotHtml()}</div>`
         : `<section class="agent-stage idle">
-            ${showBubble ? `<div class="agent-bubble"><p data-transcript="bubble">${esc(idleBubbleText())}</p></div>` : ""}
+            <div class="agent-bubble" id="agentBubble" ${showBubble ? "" : "hidden"}><p data-transcript="bubble">${esc(idleBubbleText())}</p></div>
             ${visiMarkup("idle")}
           </section>`
     }
-    ${renderVoiceRow()}`;
+    <div id="voiceSlot">${renderVoiceRow()}</div>`;
 }
 
 function renderCallArea() {
@@ -1245,44 +1301,163 @@ function renderCallArea() {
   const starting = state.ui.call.starting && !state.ui.call.active;
   const muted = !!s.voice?.muted;
   const speech = currentSpeechText();
-  const previewHidden = state.ui.previewHidden;
   return `<section class="call-stage">
-    <div class="call-preview-wrap">
-      <button class="hide-pill" type="button" data-action="toggle-preview" aria-label="${previewHidden ? "Show PC preview" : "Hide PC preview"}">${previewHidden ? "Show" : "Hide"}</button>
-      ${previewHidden ? collapsedPreview() : previewCard({ callMode: true })}
-    </div>
-    <p class="speech-line ${starting ? "soft" : ""} ${muted ? "soft" : ""}" id="speechLine"><span data-transcript="speech">${esc(speech)}</span></p>
-    <div class="agent-stage call">
-      ${visiMarkup("call")}
-    </div>
-    ${s.reviewing ? `<div class="inline-note">Waiting for approval on your PC. Answer there to continue.</div>` : ""}
-    <div class="call-controls">
-      <span class="call-timer" id="callTimer" data-start="${state.ui.call.startedAt || 0}">${fmtClock(state.ui.call.startedAt ? Date.now() - state.ui.call.startedAt : 0)}</span>
-      <span class="call-spacer"></span>
-      <button class="btn soft pill-btn" type="button" data-action="toggle-mute" ${starting ? "disabled" : ""}>${icon(muted ? "mic" : "micOff", 17)} ${muted ? "Unmute" : "Mute"}</button>
-      <button class="btn dark pill-btn" type="button" data-action="end-call">${icon("phoneOff", 17)} End call</button>
-    </div>
+    <div class="call-preview-wrap" id="callPreviewWrap">${callPreviewHtml()}</div>
+    <p class="speech-line ${starting || muted ? "soft" : ""}" id="speechLine"><span data-transcript="speech">${esc(speech)}</span></p>
+    <div class="agent-stage call">${visiMarkup("call")}</div>
+    <div id="callNoteSlot">${s.reviewing ? `<div class="inline-note">Waiting for approval on your PC. Answer there to continue.</div>` : ""}</div>
   </section>`;
 }
 
 function renderMain() {
   const pill = statusLabel();
   const inCall = state.ui.call.active || state.ui.call.starting;
+  const s = snapshotState();
+  const muted = !!s.voice?.muted;
+  const starting = state.ui.call.starting && !state.ui.call.active;
   return `<div class="app-shell ${inCall ? "in-call" : ""}">
     <header class="topbar">
       ${brandWord()}
       <div class="top-actions">
-        ${inCall ? "" : `<button class="status-pill ${pill.cls}" type="button" data-action="retry-connect" title="${esc(state.status.error || pill.text)}"><i></i>${pill.text}</button>`}
-        <button class="icon-btn ghost" type="button" data-action="open-settings" aria-label="Settings">${icon("gear", 23)}</button>
+        ${
+          inCall
+            ? `<button class="icon-btn call-top-btn" id="topMute" type="button" data-action="toggle-mute" aria-label="${muted ? "Unmute microphone" : "Mute microphone"}" title="${muted ? "Unmute" : "Mute"}" ${starting ? "disabled" : ""}>${icon(muted ? "mic" : "micOff", 21)}</button>
+               <button class="icon-btn call-top-btn end" id="topEnd" type="button" data-action="end-call" aria-label="End call" title="End call">${icon("phoneOff", 21)}</button>`
+            : `<button class="status-pill ${pill.cls}" id="statusPill" type="button" data-action="retry-connect" title="${esc(state.status.error || pill.text)}"><i></i>${pill.text}</button>
+               <button class="icon-btn ghost" type="button" data-action="open-settings" aria-label="Settings">${icon("gear", 22)}</button>`
+        }
       </div>
     </header>
-    <main class="view main-view" id="view">
-      ${inCall ? renderCallArea() : renderIdleArea()}
-    </main>
+    <main class="view main-view" id="view">${inCall ? renderCallArea() : renderIdleArea()}</main>
     ${renderComposer()}
-    ${renderSheet()}
-    ${renderToast()}
   </div>`;
+}
+
+function mainLayoutKey() {
+  if (state.view !== "main") return "";
+  const s = snapshotState();
+  if (state.ui.call.active || state.ui.call.starting) return "call";
+  return s.plan || s.busy ? "idle:work" : "idle:agent";
+}
+
+// Update the mounted main view in place. Only typography, badges, hidden
+// flags and small slots change; the Visi canvas, composer and page shell stay
+// mounted, which removes the flicker and tap loss from full re-renders.
+function patchMain() {
+  const shell = screenRoot?.querySelector(".app-shell");
+  if (!shell) return;
+  const inCall = state.ui.call.active || state.ui.call.starting;
+  shell.classList.toggle("in-call", inCall);
+  const s = snapshotState();
+  const pill = statusLabel();
+  const pillEl = document.getElementById("statusPill");
+  if (pillEl) {
+    pillEl.className = `status-pill ${pill.cls}`;
+    pillEl.title = state.status.error || pill.text;
+    pillEl.innerHTML = `<i></i>${pill.text}`;
+  }
+  const main = document.getElementById("view");
+  if (main) main.dataset.mode = inCall ? "call" : "idle";
+
+  if (inCall) {
+    const muted = !!s.voice?.muted;
+    const starting = state.ui.call.starting && !state.ui.call.active;
+    const topMute = document.getElementById("topMute");
+    if (topMute) {
+      const ico = muted ? "mic" : "micOff";
+      if (topMute.dataset.ico !== ico) {
+        topMute.dataset.ico = ico;
+        topMute.innerHTML = icon(ico, 21);
+      }
+      topMute.setAttribute("aria-label", muted ? "Unmute microphone" : "Mute microphone");
+      topMute.title = muted ? "Unmute" : "Mute";
+      topMute.disabled = starting;
+    }
+    const previewKey = state.ui.previewHidden ? "hidden" : "shown";
+    if (state.ui.callPreviewKey !== previewKey) {
+      state.ui.callPreviewKey = previewKey;
+      state.ui.placeholderKey = null;
+      const wrap = document.getElementById("callPreviewWrap");
+      if (wrap) wrap.innerHTML = callPreviewHtml();
+    }
+    if (!state.ui.previewHidden) updatePreviewDom();
+    const speechLine = document.getElementById("speechLine");
+    if (speechLine) {
+      const soft = starting || muted;
+      speechLine.classList.toggle("soft", soft);
+      const span = speechLine.querySelector('[data-transcript="speech"]');
+      if (span) span.textContent = currentSpeechText();
+    }
+    const note = document.getElementById("callNoteSlot");
+    if (note) {
+      const html = s.reviewing
+        ? `<div class="inline-note">Waiting for approval on your PC. Answer there to continue.</div>`
+        : "";
+      if (note.innerHTML !== html) note.innerHTML = html;
+    }
+    return;
+  }
+
+  const sub = document.getElementById("sessionSubText");
+  if (sub) sub.textContent = idleStatusLine();
+  const bannerSlot = document.getElementById("bannerSlot");
+  if (bannerSlot) {
+    const html = idleBanners();
+    if (bannerSlot.innerHTML !== html) bannerSlot.innerHTML = html;
+  }
+  const workSlot = document.getElementById("workSlot");
+  if (workSlot) {
+    const sig = workSignature();
+    if (sig !== state.ui.workKey) {
+      state.ui.workKey = sig;
+      workSlot.innerHTML = workSlotHtml();
+    }
+  }
+  const bubble = document.getElementById("agentBubble");
+  if (bubble) {
+    const show = idleShowBubble();
+    bubble.hidden = !show;
+    const p = bubble.querySelector("p");
+    if (p) p.textContent = idleBubbleText();
+  }
+  const voiceSlot = document.getElementById("voiceSlot");
+  if (voiceSlot) {
+    const sig = voiceRowSignature();
+    if (sig !== state.ui.voiceKey) {
+      state.ui.voiceKey = sig;
+      voiceSlot.innerHTML = renderVoiceRow();
+    }
+  }
+  const input = document.getElementById("commandInput");
+  if (input) {
+    const commandsOn = hasScope("commands");
+    const placeholder = !commandsOn
+      ? "Commands are off for this pairing"
+      : !isConnected()
+        ? "Waiting for your PC…"
+        : "Send instructions…";
+    if (input.placeholder !== placeholder) input.placeholder = placeholder;
+    input.disabled = !commandsOn;
+    const send = document.querySelector(".composer-send");
+    if (send) send.disabled = !commandsOn;
+  }
+  updatePreviewDom();
+}
+
+function refreshMain() {
+  if (state.view !== "main") {
+    render();
+    return;
+  }
+  ensureRoots();
+  if (!screenRoot.querySelector(".app-shell") || mainLayoutKey() !== state.ui.mainKey) {
+    render();
+    return;
+  }
+  patchMain();
+  updateTranscriptDom();
+  if (state.ui.sheet) renderOverlay();
+  queueMicrotask(() => syncScreen());
 }
 
 // ---------- rendering: sheets ----------
@@ -1418,7 +1593,6 @@ function renderSettings() {
 
       <p class="settings-footer">Jiwa Agent ${VERSION} · protocol ${V}${isStandalone() ? "" : " · Add to Home Screen for a full-screen app"}</p>
     </main>
-    ${renderToast()}
   </div>`;
 }
 
@@ -1470,7 +1644,6 @@ function renderWelcome() {
     </section>
     ${saved}
     <p class="foot">Jiwa Agent ${VERSION} · protocol ${V}</p>
-    ${renderToast()}
   </div>`;
 }
 
@@ -1505,7 +1678,6 @@ function renderPairConfirm() {
       </div>
       <p class="fine center">You can remove this phone at any time from Jiwa → Phone on your PC.</p>
     </section>
-    ${renderToast()}
   </div>`;
 }
 
@@ -1533,7 +1705,6 @@ function renderPairProgress() {
       <p class="fine center">If you did not start this pairing, cancel and show a new code on your PC.</p>
       <div class="actions"><button class="btn soft" type="button" data-action="pair-cancel">Cancel</button></div>
     </section>
-    ${renderToast()}
   </div>`;
 }
 
@@ -1562,7 +1733,18 @@ function render() {
   else if (state.view === "settings") html = renderSettings();
   else if (state.view === "main") html = renderMain();
   else html = renderWelcome();
-  appEl.innerHTML = html;
+  ensureRoots();
+  screenRoot.innerHTML = html;
+  state.ui.mainKey = state.view === "main" ? mainLayoutKey() : null;
+  state.ui.placeholderKey = null;
+  state.ui.workKey = null;
+  state.ui.voiceKey = null;
+  state.ui.callPreviewKey =
+    state.view === "main" && (state.ui.call.active || state.ui.call.starting)
+      ? state.ui.previewHidden
+        ? "hidden"
+        : "shown"
+      : null;
   if (focusId) {
     const el = document.getElementById(focusId);
     if (el && !el.disabled && typeof el.focus === "function" && el.offsetParent !== null) {
@@ -1575,17 +1757,15 @@ function render() {
     }
   }
   syncVisiCanvas();
+  renderOverlay();
   updateTranscriptDom();
-  updateTimers();
+  updatePreviewDom(true);
   updateVisiActivity();
   queueMicrotask(() => syncScreen());
 }
 
 function updateTimers() {
-  const timer = document.getElementById("callTimer");
-  if (!timer) return;
-  const start = Number(timer.dataset.start) || state.ui.call.startedAt;
-  timer.textContent = fmtClock(start ? Date.now() - start : 0);
+  // Kept for compatibility; the call screen has no separate timer component.
 }
 
 // ---------- global actions ----------
@@ -1601,28 +1781,27 @@ function openSettings() {
 function closeSettings() {
   if (state.view !== "settings") return;
   state.view = "main";
-  lastSnapshotKey = snapshotKey(state.snapshot);
   window.scrollTo(0, 0);
   render();
 }
 
 function openSheet(kind) {
   state.ui.sheet = kind;
-  render();
+  renderOverlay();
 }
 
 function closeSheet() {
   if (!state.ui.sheet) return;
   state.ui.sheet = null;
-  lastSnapshotKey = snapshotKey(state.snapshot);
-  render();
+  renderOverlay();
 }
 
 function togglePreview() {
   state.ui.previewHidden = !state.ui.previewHidden;
   state.ui.sheet = null;
-  if (state.view === "main") lastSnapshotKey = snapshotKey(state.snapshot);
-  render();
+  if (state.view === "main") refreshMain();
+  renderOverlay();
+  queueMicrotask(() => syncScreen());
 }
 
 async function retryConnect() {
@@ -1689,8 +1868,7 @@ appEl.addEventListener("click", (event) => {
     case "screen-retry":
       state.ui.screen.error = "";
       if (state.ui.previewHidden) state.ui.previewHidden = false;
-      lastSnapshotKey = null;
-      render();
+      refreshMain();
       break;
     case "pair-connect":
       beginQrPairing();
@@ -1772,15 +1950,14 @@ document.addEventListener("visibilitychange", () => {
     leaveScreen();
   } else {
     state.client?.kick();
-    if (state.view === "main" || state.view === "settings") {
-      lastSnapshotKey = null;
-      render();
-    }
+    if (state.view === "main") refreshMain();
+    else if (state.view === "settings") render();
   }
 });
 
 window.addEventListener("pagehide", handlePageClose);
 window.addEventListener("online", () => state.client?.kick());
+window.addEventListener("pageshow", () => state.client?.kick());
 
 async function acceptHashOffer() {
   if (!location.hash.startsWith("#p=")) return false;

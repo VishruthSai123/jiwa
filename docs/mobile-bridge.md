@@ -387,13 +387,16 @@ Reject for v1:
    the session. WebSocket ordering makes strict counters safe; reconnect starts
    a new session at 0. Frames are capped at 256 KiB (screen frames retried at
    lower quality/size if larger).
-5. Keepalive: WS ping/pong every 15-20s; 45s of silence closes the socket. Both
-   sides reconnect with exponential backoff (0.5s -> 30s, jitter), immediately
-   on `online`/foreground. Phone never queues control messages across offline;
-   the user sees "PC offline" instead of actions executing later. On reconnect
-   the host sends a full `state.snapshot` plus up to 50 activity events.
-   Protocol mismatch returns a clear "update Jiwa on PC / reload phone app"
-   state, not infinite retry.
+5. Keepalive: phone sends an app-level ping every 15s and treats 45s of silence
+   as a timeout only while visible (a frozen/backgrounded tab is not a dead
+   link); the relay pings sockets and tolerates three missed pongs before
+   terminating; the host never reaps established sessions on a quiet timer
+   (only abandoned handshakes). Reconnect backoff is capped short (phone 5s,
+   host 10s, jitter) and retries immediately on `online`/foreground. Phone
+   never queues control messages across offline; the user sees "PC offline"
+   instead of actions executing later. On reconnect the host sends a full
+   `state.snapshot` plus up to 50 activity events. Protocol mismatch returns a
+   clear "update Jiwa on PC / reload phone app" state, not infinite retry.
 
 ## 5. Relay protocol and self-hosting
 
@@ -560,30 +563,37 @@ It is built on the vendored MIT `visi` core (`relay/public/js/visi.js`, commit
 
 - Top bar: `Jiwa Agent` wordmark, status pill (Connected / Connecting / PC
   offline / Pair again; tap to retry), and a separate gear button that opens
-  Settings. Inside a call the status pill is hidden and the gear stays.
-- Idle: `Remote session` heading + `<PC> ? Connected from your phone`
+  Settings. Inside a call the status pill and gear are replaced by round Mute
+  and End call buttons at the top-right (no bottom controls or timer row).
+- Idle: `Remote session` heading + `<PC> · Connected from your phone`
   subtitle, black `Windows Preview` card with LIVE pill and tappable
-  fullscreen preview (mock workspace placeholder while waiting, real frame
-  once streaming), optional `Work in progress` card with step counter and
-  Done / Working / Next checklist, the live Visi agent, and the `Voice call`
-  row with `Start call`. When a plan/busy task is active the work card takes
-  the middle and the Visi stage steps aside to keep everything above the
-  composer. A reply or error appears as a soft bubble above the idle Visi.
+  fullscreen preview (short/wide body, mock workspace placeholder while waiting,
+  real frame once streaming), optional `Work in progress` card with step
+  counter and Done / Working / Next checklist, the live Visi agent, and the
+  `Voice call` row with `Start call`. When a plan/busy task is active the work
+  card takes the middle and the Visi stage steps aside to keep everything above
+  the composer. A reply or error appears as a soft bubble above the idle Visi.
 - Call: heading/plan hide; the preview collapses to a black `Windows Preview`
   card with a centered Show/Hide pill (paused while collapsed to save
   bandwidth); a large Visi character listens, thinks, speaks and works with a
-  centered live speech/transcript line; timer, Mute and End call controls sit
-  above the fixed composer. Calls survive app switching/screen dim; screen
-  streaming pauses while hidden and resumes on return.
-- Fixed bottom composer: round `+` quick-actions button, `Send instructions?`
+  centered live speech/transcript line above it. Calls survive app
+  switching/screen dim; screen streaming pauses while hidden and resumes on
+  return.
+- Fixed bottom composer: round `+` quick-actions button, `Send instructions…`
   input and black send button. Quick actions open a bottom sheet with Activity
   (all recent events), Show/Hide preview, mute/end call, Stop everything and
   Settings. Typed instructions are rejected while a call is active.
+- Rendering: `#screenRoot` and `#overlayRoot` stay mounted. Snapshot/event
+  updates patch slots in place (status pill, work card, voice row, preview
+  frame, speech line, transcript) and only rebuild the main view when the
+  layout changes (idle <-> call <-> work card); the Visi WebGL canvas, composer
+  and scroll position are never remounted by state updates, sheets or toasts.
+  This removes the flicker and lost taps of the old full-`innerHTML` render.
 - Visi mapping: activity follows connection/voice/task state (idle, listening,
-  thinking, speaking driven by playback level, working -> ball); feelings are
-  driven by connection, voice lifecycle, review, done and error events. A
-  blue-tinted palette overrides all eleven feelings so the character stays
-  close to the reference blue while still expressing moods.
+  thinking, speaking driven by playback level, working -> ball); feelings stay
+  in the calm blue reference palette (own blue colours for all eleven feelings,
+  activity hue rotation disabled in the vendored bundle) and express events
+  through accents and small activity changes.
 - Settings (separate page, gear icon / back button): host card with
   fingerprint, relay, pair date, scope chips and Reconnect, Appearance
   segmented control (Light / Dark / Auto, persisted in localStorage, dark

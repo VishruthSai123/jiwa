@@ -183,9 +183,14 @@ function createRelayServer({
     }, 10000);
     registerTimer.unref?.();
 
-    ws.on("pong", () => (ws.isAlive = true));
+    ws.on("pong", () => {
+      ws.isAlive = true;
+      ws.missed = 0;
+    });
     ws.on("message", (data, isBinary) => {
       if (ws.readyState !== WebSocket.OPEN) return;
+      ws.isAlive = true;
+      ws.missed = 0;
       if (isBinary) {
         if (!registered || !channel || channel.hostWs !== ws) return;
         const wire = Buffer.isBuffer(data) ? data : Buffer.from(data);
@@ -382,9 +387,14 @@ function createRelayServer({
     }, 5000);
     attachTimer.unref?.();
 
-    ws.on("pong", () => (ws.isAlive = true));
+    ws.on("pong", () => {
+      ws.isAlive = true;
+      ws.missed = 0;
+    });
     ws.on("message", (data, isBinary) => {
       if (ws.readyState !== WebSocket.OPEN) return;
+      ws.isAlive = true;
+      ws.missed = 0;
       if (!attached) {
         if (isBinary) return;
         const message = safeJson(Buffer.from(data).toString("utf8"));
@@ -711,13 +721,20 @@ function createRelayServer({
 
   const heartbeat = setInterval(() => {
     for (const ws of wss.clients) {
+      // Tolerate paused/throttled mobile tabs: keep the socket for several
+      // missed pongs before treating it as dead.
       if (ws.isAlive === false) {
-        try {
-          ws.terminate();
-        } catch {}
-        continue;
+        ws.missed = (ws.missed || 0) + 1;
+        if (ws.missed >= 3) {
+          try {
+            ws.terminate();
+          } catch {}
+          continue;
+        }
+      } else {
+        ws.isAlive = false;
+        ws.missed = 0;
       }
-      ws.isAlive = false;
       try {
         ws.ping();
       } catch {}

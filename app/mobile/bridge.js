@@ -414,7 +414,7 @@ class MobileBridge {
 
   scheduleReconnect() {
     if (this.closed || !this.record?.enabled || this.relay.reconnectTimer) return;
-    const steps = [500, 1000, 2000, 4000, 8000, 15000, 30000];
+    const steps = [500, 1000, 2000, 3000, 5000, 8000, 10000];
     const base = steps[Math.min(this.relay.attempt, steps.length - 1)];
     this.relay.attempt++;
     const delay = base + Math.floor(Math.random() * 250);
@@ -1256,9 +1256,12 @@ class MobileBridge {
   }
 
   checkSessions() {
-    const cutoff = this.now() - P.limits.silenceTimeoutMs;
+    // Established sessions are kept alive by the relay socket and the phone's
+    // pings. Only failed/abandoned handshakes are reaped here; closing live
+    // sessions on a quiet timer caused false disconnects when a phone paused.
+    const cutoff = this.now() - 30000;
     for (const session of [...this.sessions.values()]) {
-      if (session.lastSeenAt < cutoff) {
+      if (session.phase !== "established" && session.lastSeenAt < cutoff) {
         this.dropSession(session.deviceId, {
           closePeer: true,
           code: P.closeCodes.peerDropped,

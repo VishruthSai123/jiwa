@@ -257,7 +257,7 @@ export class JiwaClient {
   scheduleReconnect() {
     if (this.stopped || this.reconnectTimer) return;
     if (["revoked", "rejected", "version"].includes(this.status.state)) return;
-    const steps = [500, 1000, 2000, 4000, 8000, 15000, 30000];
+    const steps = [500, 1000, 1500, 2000, 3000, 4000, 5000];
     const base = steps[Math.min(this.attempt, steps.length - 1)];
     this.attempt++;
     const delay = base + Math.floor(Math.random() * 300);
@@ -436,7 +436,13 @@ export class JiwaClient {
             this.sendControl({ t: "ping" }).catch(() => {});
         }, HEARTBEAT_MS);
         this.watchTimer = setInterval(() => {
-          if (this.phase === "ready" && Date.now() - this.lastSeen > SILENCE_MS) {
+          // Background tabs are frozen/throttled by Android. A quiet hidden
+          // tab is not a dead connection; probe liveness only while visible.
+          if (
+            this.phase === "ready" &&
+            document.visibilityState === "visible" &&
+            Date.now() - this.lastSeen > SILENCE_MS
+          ) {
             const ws = this.ws;
             this.ws = null;
             try {
@@ -448,6 +454,7 @@ export class JiwaClient {
             this.aesRecv = null;
             this.rejectPending("Connection to your PC was lost.");
             if (!this.stopped) {
+              this.attempt = 0;
               this.setStatus("reconnecting", "Connection timed out. Reconnecting…");
               this.scheduleReconnect();
             }
