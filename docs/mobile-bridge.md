@@ -126,30 +126,44 @@ device secret) and the PC's existing voice/safety pipeline.
 
 - React Native/Expo companion plus a relay cloud (`cloud/apps/relay`,
   `relay-edge`, `relay-contract`) and optional Remote Orca Server.
-- Pairing: desktop account/status menu shows a pairing code (QR/deep link or
-  paste). Mobile offers expire after 10 minutes (runtime offers 1 hour). The
-  code stops working once the paired phone saves its own sign-in: the phone
-  exchanges the scanned ticket for a device token generated on the phone.
+- Pairing: `orca://pair?code=<base64url(JSON)>` deep link/QR. Offer v2 carries
+  `{v:2, endpoint, deviceToken, publicKeyB64 (Curve25519 host E2EE key),
+  pairedDeviceId?, scope?, relay?: {directorUrl, cellUrl, relayHostId,
+  inviteToken, inviteExpiresAt, e2eeFraming:2}, hostDescriptor?}`. Desktop UI
+  mobile offers expire after 10 minutes (runtime offers 60 minutes); headless
+  offers can live until scanned. There is no mDNS/Bonjour discovery: endpoints
+  come from the offer, and the phone can later edit/refetch direct endpoints.
+  The phone exchanges the scanned ticket for a device token generated on the
+  phone (10-minute single-use fallback for older hosts); pending tokens are
+  stored only as SHA-256 hashes.
 - Both paths can be offered: Orca Relay (requires desktop sign-in, works over
-  cellular) and direct LAN/Tailscale. The phone races direct and relay pairing
-  candidates; direct wins exact ties; only the winner stays connected. Loopback
-  is excluded from mixed candidate lists.
-- Cryptography: pairing pins the host public key; device identity uses Ed25519
-  keys registered with a transcript-bound proof. E2EE v2 has a hello/ready/auth
-  handshake and sealed frames. HKDF-SHA256 derives separate mobile->desktop and
-  desktop->mobile keys plus a session id from the shared secret, both nonces
-  and the transcript hash. Frames use AES-256-GCM (or XSalsa20-Poly1305) with a
-  42-byte header (session id, version, kind, 8-byte counter) as AAD and a strict
-  expected counter; ciphers are negotiated. Outbound frames are bounded by a
-  backpressure queue; encryption happens only when a frame is admitted so a
-  dropped frame never burns a counter.
-- Relay: regional cells assigned by a director, durable invite/pairing journal,
-  region recovery and host-proof transcripts. Close codes separate bad
-  credential (4401), host offline (4404), peer dropped (4408), wrong cell
-  (4409), limit (4429) and draining (4503).
+  cellular) and direct LAN/Tailscale. A 25-second pairing coordinator races
+  direct and relay candidates; direct wins exact ties; only the winner stays
+  connected. Loopback is excluded from mixed candidate lists.
+- Relay: `relayHostId` is the first 16 base64url characters of the host E2EE
+  public key hash; the phone connects `wss://<cell>/v1/connect/<relayHostId>`.
+  Host outbound control/data sockets attach to a cell assigned by a director;
+  cells splice opaque frames. Host proof is a 10-second challenge (encrypted
+  transcript + random secret) answered with HMAC-SHA256, so the relay never
+  learns the long-term host secret. Limits: 10-minute invite / 5 attempts,
+  8 MiB frames, 8 connections per host, 10-minute idle, 15s control ping.
+- Cryptography: pairing pins the host Curve25519 key. E2EE v2 has a hello/ready
+  handshake (host key must equal the pinned key, downgrade latch refuses
+  legacy) and derives separate mobile->desktop and desktop->mobile keys plus a
+  32-byte session id via HKDF-SHA256. Frames use AES-256-GCM (or
+  XSalsa20-Poly1305) with a 42-byte header (session id, version, kind, 8-byte
+  counter) as AAD and a strict expected counter; encryption happens only when
+  a frame is admitted to the outbound backpressure queue, so a dropped frame
+  never burns a counter. After pairing the phone registers an Ed25519 device
+  key with a transcript-bound proof; later `e2ee_auth` proofs are bound to that
+  connection's transcript, preventing replay.
+- Relay close codes separate bad credential (4401), host offline (4404), peer
+  dropped (4408), wrong cell (4409), limit (4429) and draining (4503).
 - Trust: paired access is broad (files, terminal, agents), not a sandbox.
-  Revocation closes connections and queues cleanup; mobile UI assets delivered
-  over the paired connection are checked against manifest hashes.
+  Revocation closes sockets and queues relay cleanup durably. Mobile has no
+  whole-desktop screen mirroring and no live voice streaming: audio is
+  dictation, and the only pixel stream is browser-tab screencast (binary
+  JPEG/PNG frames over an RPC subscription).
 
 Sources: `C:\Users\VISHRUTH\supdev\orca\cloud\packages\relay-contract\src\`,
 `src\shared\remote-runtime\e2ee\`, `src\shared\remote-runtime\pairing\`,
